@@ -454,7 +454,7 @@ change() {
     [[ $host ]] && net=$is_protocol-$net-tls
     [[ $is_reality && $net_type =~ 'http' ]] && net=rh2
 
-    [[ $3 == 'auto' ]] && is_auto=1
+    [[ ${3,,} == r ]] && is_auto=1
     # if is_dont_show_info exist, cant show info.
     is_dont_show_info=
     # if not prefer args, show change list and then get change id.
@@ -474,7 +474,7 @@ change() {
     1)
         # new port
         is_new_port=$3
-        case ${3,,} in r|rand|random|auto) is_auto=1 ;; esac
+        case ${3,,} in r) is_auto=1 ;; esac
         [[ $host && ! $is_caddy || $is_no_auto_tls ]] && err "($is_config_file) 不支持更改端口, 因为没啥意义."
         if [[ $is_new_port && ! $is_auto ]]; then
             [[ ! $(is_test port $is_new_port) ]] && err "请输入正确的端口, 可选(1-65535)"
@@ -512,7 +512,7 @@ change() {
         [[ ! $path ]] && err "($is_config_file) 不支持更改路径."
         [[ $is_auto ]] && get_uuid && is_new_path=/$tmp_uuid
         [[ ! $is_new_path ]] && ask string is_new_path "请输入新路径:"
-        add $net auto auto $is_new_path
+        add $net __SB_AUTO__ __SB_AUTO__ $is_new_path
         ;;
     4)
         # new password
@@ -537,7 +537,7 @@ change() {
         [[ ! $uuid ]] && err "($is_config_file) 不支持更改 UUID."
         [[ $is_auto ]] && get_uuid && is_new_uuid=$tmp_uuid
         [[ ! $is_new_uuid ]] && ask string is_new_uuid "请输入新 UUID:"
-        add $net auto $is_new_uuid
+        add $net __SB_AUTO__ $is_new_uuid
         ;;
     6)
         # new method
@@ -548,7 +548,7 @@ change() {
             ask set_ss_method
             is_new_method=$ss_method
         }
-        add $net auto auto $is_new_method
+        add $net __SB_AUTO__ __SB_AUTO__ $is_new_method
         ;;
     7)
         # new remote addr
@@ -566,7 +566,7 @@ change() {
             sb_target_port '请输入新的目标端口' || exit 1
             is_new_door_port=$REPLY
         }
-        add $net auto auto $is_new_door_port
+        add $net __SB_AUTO__ __SB_AUTO__ $is_new_door_port
         ;;
     9)
         # new is_private_key is_public_key
@@ -778,11 +778,18 @@ manage() {
 # add a config
 add() {
     local sb_auto_port=
+    # __SB_AUTO__ 仅作内部占位符（表示该参数未指定），不是用户选项；
+    # 用户侧随机端口只接受 r（或交互提示中的回车/r）。
     case ${2,,} in
-        r|rand|random|auto)
+        r)
             if [[ ${1,,} != *-tls && ! $is_change ]]; then
                 sb_auto_port=1
-                set -- "$1" auto "${@:3}"
+                set -- "$1" __SB_AUTO__ "${@:3}"
+            elif [[ ${1,,} != *-tls && $is_change && ! $is_set_new_protocol ]]; then
+                # change full：不经过 sb_setup，直接在 add 时随机端口
+                sb_random_port "${port:-}" || return 1
+                port=$REPLY
+                set -- "$1" __SB_AUTO__ "${@:3}"
             fi ;;
     esac
     is_lower=${1,,}
@@ -826,7 +833,7 @@ add() {
                 [[ $(grep -E -i "^$is_lower$" <<<$v) ]] && is_new_protocol=$v && break
             done
 
-            [[ ! $is_new_protocol ]] && err "无法识别 ($1), 请使用: $is_core add [protocol] [args... | auto]"
+            [[ ! $is_new_protocol ]] && err "无法识别 ($1), 请使用: $is_core add [protocol] [args... | r]"
             ;;
         esac
     fi
@@ -927,7 +934,7 @@ add() {
     # prefer args.
     if [[ $2 ]]; then
         for v in is_use_port is_use_uuid is_use_host is_use_path is_use_pass is_use_method is_use_door_addr is_use_door_port; do
-            [[ ${!v} == 'auto' ]] && unset $v
+            [[ ${!v} == '__SB_AUTO__' ]] && unset $v
         done
 
         if [[ $is_use_port ]]; then
