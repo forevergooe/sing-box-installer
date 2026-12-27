@@ -207,8 +207,8 @@ sb_valid_host() {
     local h=$1
 [[ ${#h} -le 253 && $h =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$ ]]
 }
-sb_choose() {
-    # Original 233boy SNI pool; independent of current test results.
+sb_pick_big_sni() {
+    # Original 233boy SNI pool, chosen manually by the user.
     local -a servername_list=(
         www.amazon.com
         www.ebay.com
@@ -217,6 +217,25 @@ sb_choose() {
         dash.cloudflare.com
         aws.amazon.com
     )
+    local n item i=0
+    echo '【大厂指定SNI】' >&2
+    for item in "${servername_list[@]}"; do
+        ((++i))
+        printf '  %d) %s\n' "$i" "$item" >&2
+    done
+    while :; do
+        printf '请选择大厂 SNI（1-%d，Q 退出脚本）：' "${#servername_list[@]}" >&2
+        IFS= read -r n || return 1
+        [[ ${n,,} == q ]] && sb_quit
+        if [[ $n =~ ^[1-9][0-9]*$ ]] && (( n <= ${#servername_list[@]} )); then
+            is_servername=${servername_list[n-1]}
+            echo "已选择：$is_servername" >&2
+            return 0
+        fi
+        echo "请输入 1-${#servername_list[@]} 或 Q。" >&2
+    done
+}
+sb_choose() {
     local line n h t badge started= seen=' ' i=0 full=0 item
     local noresult=0 choice confirm
     local -a names=() good=() backup=()
@@ -239,7 +258,7 @@ sb_choose() {
     if (( !full && !${#backup[@]} )); then
         noresult=1
         echo '【SNI 检测无可选结果】' >&2
-        printf '%s\n' '  回车/r）使用原版随机SNI' '  M）手动输入SNI' '  Q）退出脚本' >&2
+        printf '%s\n' '  回车/r）大厂指定SNI（手动选择）' '  M）手动输入SNI' '  Q）退出脚本' >&2
     else
         echo '【全合规推荐】' >&2
         (( full )) || echo '  仅有次优候选，请明确选择并确认。' >&2
@@ -251,7 +270,7 @@ sb_choose() {
         printf '  %d) %-32s %s  %s\n' "$i" "$h" "$t" "$badge" >&2
     done
     if (( i )); then
-        printf '%s\n' '  r) 随机SNI（原版内置）' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 退出脚本' >&2
+        printf '%s\n' '  r) 大厂指定SNI（手动选择）' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 退出脚本' >&2
     fi
     while :; do
         if (( full )); then
@@ -275,13 +294,20 @@ sb_choose() {
             q) sb_quit ;;
             t) sb_categories=''; return 2 ;;
             c) sb_pick_categories || return 1; return 2 ;;
-            r) is_servername=${servername_list[RANDOM % ${#servername_list[@]}]} ;;
-            m) printf '请输入域名（仅检查格式，回车返回，Q 退出脚本）：' >&2
-                IFS= read -r h || return 1
-                [[ ${h,,} == q ]] && sb_quit
-                [[ $h ]] || continue
-                sb_valid_host "$h" || { echo '域名格式错误，请重新选择。' >&2; continue; }
-                is_servername=${h,,} ;;
+            r) sb_pick_big_sni || return 1; return 0 ;;
+            m) while :; do
+                   printf '请输入域名（仅检查格式，回车返回，Q 退出脚本）：' >&2
+                   IFS= read -r h || return 1
+                   [[ ${h,,} == q ]] && sb_quit
+                   [[ $h ]] || break
+                   if sb_valid_host "$h"; then
+                       is_servername=${h,,}
+                       echo "已选择：$is_servername" >&2
+                       return 0
+                   fi
+                   echo '域名格式错误，请重新选择。' >&2
+               done
+               continue ;;
             [1-6]) (( n <= i )) || continue; choice=$n ;;
             *) echo '请输入有效序号、r 或菜单字母。' >&2; continue ;;
         esac
@@ -319,11 +345,25 @@ sb_sni() {
     local report sb_categories='' sb_allowed='' header rc
     while :; do
         echo "正在检测：${sb_categories:-全部分类}…" >&2
-        report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果。原版随机域名未通过本轮验证。' >&2; report=; }
+        report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果。大厂指定SNI 未通过本轮验证。' >&2; report=; }
         header=${report%%$'\n'*}
         if [[ $header == SB_KEYS:* ]]; then sb_allowed=${header#SB_KEYS:}; fi
         sb_choose "$report" && return 0
         rc=$?; (( rc == 2 )) || return 1
+    done
+}
+sb_sni_select() {
+    local n
+    printf '%s\n' '请选择 SNI:' '  1) Reality-SNI-Check（检测并推荐）' '  2) 大厂指定SNI（手动选择）' '  Q) 退出脚本' >&2
+    while :; do
+        printf '请选择（1/2，Q 退出脚本）：' >&2
+        IFS= read -r n || return 1
+        case ${n,,} in
+            q) sb_quit ;;
+            1) sb_sni || return 1; return 0 ;;
+            2) sb_pick_big_sni || return 1; return 0 ;;
+            *) echo '请输入 1、2 或 Q。' >&2 ;;
+        esac
     done
 }
 sb_setup() {
@@ -347,7 +387,7 @@ sb_setup() {
         fi
         port=$REPLY
     fi
-    if [[ ${is_new_protocol,,} == *reality* ]]; then sb_sni || return 1; fi
+    if [[ ${is_new_protocol,,} == *reality* ]]; then sb_sni_select || return 1; fi
     return 0
 }
 

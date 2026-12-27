@@ -613,7 +613,7 @@ change() {
         # new serverName
         is_new_servername=$3
         [[ ! $is_reality ]] && err "($is_config_file) 不支持更改 serverName."
-        sb_sni || exit 1
+        sb_sni_select || exit 1
         add $net
         ;;
     11)
@@ -994,7 +994,7 @@ add() {
     if [[ ! $sb_prepared && ( ! $is_change || $is_set_new_protocol ) ]]; then
         sb_setup || exit 1
     elif [[ $is_change && $is_use_servername ]]; then
-        sb_sni || exit 1
+        sb_sni_select || exit 1
     fi
     # anytls with domain (ACME TLS)
     if [[ $is_anytls_domain && ! $is_change && ! $is_gen ]]; then
