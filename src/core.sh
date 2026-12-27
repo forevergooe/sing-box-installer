@@ -258,6 +258,7 @@ ask() {
     while :; do
         echo -ne $is_opt_input_msg
         IFS= read -r REPLY || exit 1
+        [[ $is_ask_set == *port && ${REPLY,,} == q ]] && sb_quit
         [[ ! $REPLY && $is_emtpy_exit ]] && exit
         [[ ! $REPLY && $is_default_arg ]] && export $is_ask_set=$is_default_arg && break
         [[ "$REPLY" == "${is_str}2${is_get}3${is_opt}3" && $is_ask_set == 'is_main_pick' ]] && {

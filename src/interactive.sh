@@ -1,4 +1,8 @@
 # Interactive fork of 233boy/sing-box, 2026-12-27. GPL-3.0.
+sb_quit() {
+    echo '已退出脚本。' >&2
+    exit 0
+}
 sb_random_port() {
     local p tries
     for ((tries=0; tries<128; tries++)); do
@@ -15,10 +19,10 @@ sb_random_port() {
 sb_port() {
     local p
     while :; do
-        printf '%s (1-65535，回车/r/rand/random/auto 随机，Q 退出脚本): ' "$1" >&2
+        printf '%s（1–65535，回车/r/rand/random/auto 随机，Q 退出脚本）：' "$1" >&2
         IFS= read -r p || return 1
         case ${p,,} in
-            q) return 1 ;;
+            q) sb_quit ;;
             ''|r|auto|rand|random) sb_random_port "$2" "$4"; return $? ;;
         esac
         if [[ ! $p =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
@@ -36,9 +40,9 @@ sb_port() {
 sb_target_port() {
     local p
     while :; do
-        printf '%s (1-65535，Q 退出脚本): ' "$1" >&2
+        printf '%s（1–65535，Q 退出脚本）：' "$1" >&2
         IFS= read -r p || return 1
-        [[ ${p,,} != q ]] || return 1
+        [[ ${p,,} != q ]] || sb_quit
         if [[ ! $p =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
             echo '端口格式错误。' >&2
         else
@@ -232,15 +236,13 @@ sb_choose() {
         (( ${#good[@]} + ${#backup[@]} == 6 )) && break
     done <<< "$1"
     full=${#good[@]}
-    echo '【全合规推荐】' >&2
-    if (( !full )); then
-        if (( ${#backup[@]} )); then
-            echo '  仅有次优候选，请明确选择并确认。' >&2
-        elif [[ $started && $1 == *'没有可推荐的站点'* ]]; then
-            noresult=1; echo '  本次无推荐结果，回车使用原版随机 SNI，也可手动输入。' >&2
-        else
-            noresult=1; echo '  未获得可用的推荐结果，回车使用原版随机 SNI，也可手动输入。' >&2
-        fi
+    if (( !full && !${#backup[@]} )); then
+        noresult=1
+        echo '【SNI 检测无可选结果】' >&2
+        printf '%s\n' '  回车）使用原版随机SNI' '  M）手动输入SNI' '  Q）退出脚本' >&2
+    else
+        echo '【全合规推荐】' >&2
+        (( full )) || echo '  仅有次优候选，请明确选择并确认。' >&2
     fi
     for item in "${good[@]}" "${backup[@]}"; do
         (( i == full )) && echo '【次优候选 · 非全合规】' >&2
@@ -248,38 +250,37 @@ sb_choose() {
         names+=("$h"); ((++i))
         printf '  %d) %-32s %s  %s\n' "$i" "$h" "$t" "$badge" >&2
     done
-    if (( noresult )); then
-        printf '%s\n' '  （回车）原版随机SNI' '  M) 手动输入SNI' '  Q) 退出脚本' >&2
-    else
-        echo '  R) 大厂随机SNI' >&2
-        (( i )) && echo '  A) 检测结果随机SNI（含次优）' >&2
-        printf '%s\n' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 取消' >&2
+    if (( i )); then
+        printf '%s\n' '  R) 大厂随机SNI' '  A) 检测结果随机SNI（含次优）' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 退出脚本' >&2
     fi
     while :; do
         if (( full )); then
             printf '请选择 SNI（回车默认选择 1）：' >&2
         elif (( noresult )); then
-            printf '请选择 SNI（回车使用原版随机SNI，M 手动输入，Q 退出脚本）：' >&2
+            printf '请选择（回车/M/Q）：' >&2
         else
             printf '请选择 SNI（无默认项）：' >&2
         fi
         IFS= read -r n || return 1
         [[ -z $n && $full -gt 0 ]] && n=1
-        [[ -z $n && $noresult -eq 1 ]] && n=r
-        if (( noresult )) && [[ ${n,,} != q && ${n,,} != r && ${n,,} != auto && ${n,,} != m ]]; then
-            echo '请输入 M、Q，或直接回车使用原版随机SNI。' >&2
-            continue
+        if (( noresult )); then
+            case ${n,,} in
+                '') n=r ;;
+                m|q) : ;;
+                *) echo '请直接回车，或输入 M、Q。' >&2; continue ;;
+            esac
         fi
         choice=0
         case ${n,,} in
-            q) return 1 ;;
+            q) sb_quit ;;
             t) sb_categories=''; return 2 ;;
             c) sb_pick_categories || return 1; return 2 ;;
             r|auto) is_servername=${servername_list[RANDOM % ${#servername_list[@]}]} ;;
             a) (( i )) || { echo '本轮没有可选结果。' >&2; continue; }
                choice=$((1 + RANDOM % i)) ;;
-            m) printf '请输入域名（仅检查格式，回车返回）：' >&2
+            m) printf '请输入域名（仅检查格式，回车返回，Q 退出脚本）：' >&2
                 IFS= read -r h || return 1
+                [[ ${h,,} == q ]] && sb_quit
                 [[ $h ]] || continue
                 sb_valid_host "$h" || { echo '域名格式错误，请重新选择。' >&2; continue; }
                 is_servername=${h,,} ;;
@@ -288,8 +289,9 @@ sb_choose() {
         esac
         if (( choice )); then
             if (( choice > full )); then
-                printf '次优候选 %s 未完全合规，仍要使用？[y/N]：' "${names[choice-1]}" >&2
+                printf '次优候选 %s 未完全合规，仍要使用？[y/N，Q 退出脚本]：' "${names[choice-1]}" >&2
                 IFS= read -r confirm || return 1
+                [[ ${confirm,,} == q ]] && sb_quit
                 [[ ${confirm,,} == y || ${confirm,,} == yes ]] || continue
             fi
             is_servername=${names[choice-1]}
@@ -302,9 +304,9 @@ sb_pick_categories() {
     local -a keys=()
     printf '可用分类：%s\n' "$allowed" >&2
     while :; do
-        printf '输入分类代码（空格或逗号分隔，回车全部，q 取消）：' >&2
+        printf '输入分类代码（空格或逗号分隔，回车全部，Q 退出脚本）：' >&2
         IFS= read -r raw || return 1
-        raw=${raw,,}; [[ $raw != q ]] || return 1
+        raw=${raw,,}; [[ $raw != q ]] || sb_quit
         raw=${raw//，/ }; read -r -a keys <<< "${raw//,/ }"
         sb_categories=''; invalid=''
         for key in "${keys[@]}"; do
@@ -319,7 +321,7 @@ sb_sni() {
     local report sb_categories='' sb_allowed='' header rc
     while :; do
         echo "正在检测：${sb_categories:-全部分类}…" >&2
-        report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果，可重试、随机或手填。' >&2; report=; }
+        report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果。原版随机域名未通过本轮验证。' >&2; report=; }
         header=${report%%$'\n'*}
         if [[ $header == SB_KEYS:* ]]; then sb_allowed=${header#SB_KEYS:}; fi
         sb_choose "$report" && return 0
