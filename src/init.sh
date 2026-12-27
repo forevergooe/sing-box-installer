@@ -114,7 +114,7 @@ else
 fi
 if [[ -f $is_caddy_bin && -d $is_caddy_dir && $is_caddy_service ]]; then
     is_caddy=1
-    if [[ $is_systemd ]]; then
+    if [[ $is_systemd && ! $sb_preflight && $args != sni* && $args && $args != main ]]; then
         [[ -f /lib/systemd/system/caddy.service && ! $(grep '\-\-adapter caddyfile' /lib/systemd/system/caddy.service) ]] && {
             load systemd.sh
             install_service caddy

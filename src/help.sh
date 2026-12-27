@@ -10,6 +10,7 @@ show_help() {
         msg
         help_info=(
             "基本:"
+            "   sni [test|status|clear]                         独立检测、缓存状态或清理缓存"
             "   v, version                                      显示当前版本"
             "   ip                                              返回当前主机的 IP"
             "   pbk                                             同等于 $is_core generate reality-keypair"

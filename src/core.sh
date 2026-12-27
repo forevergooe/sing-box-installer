@@ -45,6 +45,7 @@ mainmenu=(
     "帮助"
     "其他"
     "关于"
+    "独立检测 REALITY SNI"
 )
 info_list=(
     "协议 (protocol)"
@@ -1648,12 +1649,14 @@ is_main_menu() {
         load help.sh
         about
         ;;
+    11) sb_sni_manager test ;;
     esac
 }
 
 # check prefer args, if not exist prefer args and show main menu
 main() {
     case $1 in
+    sni) sb_sni_manager "$2" ;;
     a | add | gen | no-auto-tls)
         [[ $1 == 'gen' ]] && is_gen=1
         [[ $1 == 'no-auto-tls' ]] && is_no_auto_tls=1

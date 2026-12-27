@@ -89,7 +89,25 @@ tmp_var_lists=(
 # tmp dir
 tmpdir=$(mktemp -d) || exit 1
 sb_install_tmp=$tmpdir
-trap 'rm -rf -- "$sb_install_tmp"' EXIT
+sb_started=
+sb_finish_install() {
+    local rc=$? f
+    trap - EXIT
+    rm -rf -- "$sb_install_tmp"
+    if [[ $sb_started && $rc != 0 ]]; then
+        echo '安装未完成。以下已存在路径可能含旧文件，请核对后再重试，不会自动删除：' >&2
+        for f in "$is_core_dir" "$is_sh_dir" "$is_core_bin" "$is_config_json" "$is_conf_dir" "$is_sh_bin" "${is_sh_bin/$is_core/sb}" "$is_log_dir" /lib/systemd/system/sing-box.service /etc/init.d/sing-box; do
+            if [[ -e $f || -L $f ]]; then printf '  %s\n' "$f" >&2; fi
+        done
+        if [[ -f /root/.bashrc ]] && grep -Eq '^alias (sb|sing-box)=/usr/local/bin/sing-box$' /root/.bashrc; then
+            echo '  /root/.bashrc 中存在 sing-box 别名' >&2
+        fi
+    fi
+    exit "$rc"
+}
+trap sb_finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # set up var
 for i in ${tmp_var_lists[*]}; do
@@ -302,7 +320,6 @@ pass_args() {
 
 # exit and remove tmpdir
 exit_and_del_tmpdir() {
-    rm -rf $tmpdir
     [[ ! $1 ]] && {
         msg err "哦豁.."
         msg err "安装过程出现错误..."
@@ -332,6 +349,7 @@ main() {
     echo "........... $is_core_name script by $author .........."
     echo
 
+    sb_started=1
     # start installing...
     msg warn "开始安装..."
     [[ $is_core_ver ]] && msg warn "${is_core_name} 版本: ${yellow}$is_core_ver${none}"
@@ -419,27 +437,28 @@ main() {
     fi
 
     # create sh dir...
-    mkdir -p $is_sh_dir
+    mkdir -p $is_sh_dir || exit 1
 
     # copy sh file or unzip sh zip file.
     if [[ $local_install ]]; then
         cp -rf "$PWD/src" "$PWD/install.sh" "$PWD/$is_core.sh" "$PWD/LICENSE" "$is_sh_dir/" || exit 1
     else
-        tar zxf $is_sh_ok --strip-components 1 -C $is_sh_dir
+        tar zxf $is_sh_ok --strip-components 1 -C $is_sh_dir || exit 1
     fi
 
     # create core bin dir
-    mkdir -p $is_core_dir/bin
+    mkdir -p $is_core_dir/bin || exit 1
     # copy core file or unzip core zip file
     if [[ $is_core_file ]]; then
-        cp -rf $tmpdir/testzip/* $is_core_dir/bin
+        cp -rf $tmpdir/testzip/* $is_core_dir/bin || exit 1
     else
-        tar zxf $is_core_ok --strip-components 1 -C $is_core_dir/bin
+        tar zxf $is_core_ok --strip-components 1 -C $is_core_dir/bin || exit 1
     fi
 
     # add alias
-    echo "alias sb=$is_sh_bin" >>/root/.bashrc
-    echo "alias $is_core=$is_sh_bin" >>/root/.bashrc
+    for alias_name in sb "$is_core"; do
+        grep -Fxq "alias $alias_name=$is_sh_bin" /root/.bashrc 2>/dev/null || echo "alias $alias_name=$is_sh_bin" >>/root/.bashrc || exit 1
+    done
 
     # core command
     ln -sf $is_sh_dir/$is_core.sh $is_sh_bin
@@ -470,7 +489,7 @@ main() {
     install_service $is_core &>/dev/null
 
     # create condf dir
-    mkdir -p $is_conf_dir
+    mkdir -p $is_conf_dir || exit 1
 
     is_core_ver=$("$is_core_bin" version | head -n1 | cut -d ' ' -f3)
     if [[ $sb_headless ]]; then

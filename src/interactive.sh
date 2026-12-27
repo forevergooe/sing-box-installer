@@ -45,8 +45,8 @@ sb_busy() {
 }
 # Run in a private working directory. Keep the last valid release for offline use.
 sb_prune_cache() {
-    local dir=$1 active hash previous f name
-    read -r active hash previous < "$dir/current" || return 0
+    local dir=$1 active hash previous prevsum f name
+    read -r active hash previous prevsum < "$dir/current" || return 0
     [[ $active =~ ^[0-9a-f]{40}$ ]] || return 0
     for f in "$dir"/*.sh; do
         name=${f##*/}; name=${name%.sh}
@@ -55,52 +55,112 @@ sb_prune_cache() {
     done
     return 0
 }
+sb_keys() {
+    local line key out=''
+    local -a words
+    while IFS= read -r line; do
+        [[ $line =~ ^[[:space:]]*CAT_KEYS=\(([^\)]*)\) ]] || continue
+        line=${BASH_REMATCH[1]}; line=${line//\"/}; line=${line//\'/}
+        read -r -a words <<< "$line"
+        for key in "${words[@]}"; do
+            [[ $key =~ ^[a-z][a-z0-9_-]*$ ]] || return 1
+            out+="${out:+ }$key"
+        done
+        [[ $out ]] || return 1
+        echo "$out"; return 0
+    done < "$1"
+    return 1
+}
+sb_compatible() {
+    bash -n "$1" && grep -Fq '本机最优 SNI 排名' "$1" &&
+    grep -Eq '2\).*run_selected.*CAT_KEYS' "$1" && grep -Fq '[全合规]' "$1" && sb_keys "$1" >/dev/null
+}
+sb_verified() {
+    local f="$cache/$1.sh" h
+    [[ $1 =~ ^[0-9a-f]{40}$ && $2 =~ ^[0-9a-f]{64}$ && -f $f && ! -L $f ]] || return 1
+    h=$(sha256sum "$f") && [[ ${h%% *} == "$2" ]] && sb_compatible "$f"
+}
+sb_lock() {
+    [[ ! -L $cache ]] || return 1
+    if [[ ! -d $cache ]]; then
+        mkdir -p -m 700 "$cache" 2>/dev/null || mkdir -p "$cache" || return 1
+        chmod 700 "$cache" 2>/dev/null || true
+    fi
+    if command -v flock >/dev/null; then exec 9>"$cache/.lock" && flock 9 || return 1; fi
+    if [[ -f $cache/current && ! -L $cache/current ]]; then
+        read -r old sum previous prevsum < "$cache/current" || old=''
+    fi
+    return 0
+}
+sb_cache_cmd() (
+    local cache="$is_core_dir/cache/reality-sni" old='' sum='' previous='' prevsum='' f answer
+    [[ -d $cache ]] || { echo '暂无 SNI 缓存。'; return 0; }
+    sb_lock || exit 1
+    case $1 in
+        status)
+            if sb_verified "$old" "$sum"; then echo "当前版本 ${old:0:8}：本地校验正常"; else echo '当前缓存缺失或无效'; fi
+            if sb_verified "$previous" "$prevsum"; then echo "回退版本 ${previous:0:8}：本地校验正常"; else echo '暂无可验证的回退版本'; fi
+            ;;
+        clear)
+            printf '仅删除检测脚本缓存及版本记录，不影响节点。输入 CLEAR 确认：' >&2
+            IFS= read -r answer && [[ $answer == CLEAR ]] || { echo '已取消'; return 0; }
+            for f in "$cache"/*.sh; do
+                [[ ${f##*/} =~ ^[0-9a-f]{40}\.sh$ && -f $f && ! -L $f ]] || continue
+                rm -f -- "$f" || exit 1
+            done
+            rm -f -- "$cache/current" && echo 'SNI 缓存已清理。' ;;
+    esac
+)
 sb_fetch_checker() (
     local cache="$is_core_dir/cache/reality-sni" file=Reality-SNI-Check.sh
-    local previous='' old='' sum='' latest='' digest tmp
+    local old='' sum='' previous='' prevsum='' latest='' digest tmp ref tag=提交
     local repo=chnnic/Reality-SNI-Check
     local -a fetch=(curl -fsSLk --connect-timeout 8 --max-time 25 --retry 1)
-    mkdir -p -m 700 "$cache" && chmod 700 "$cache" || return 1
-    if command -v flock >/dev/null; then
-        exec 9>"$cache/.lock" && flock 9 || return 1
-    fi
-    if [[ -f $cache/current ]]; then
-        read -r old sum previous < "$cache/current" || old=''
-        if [[ ! $old =~ ^[0-9a-f]{40}$ || ! $sum =~ ^[0-9a-f]{64}$ ]] ||
-           ! cp "$cache/$old.sh" "$file" ||
-           ! printf '%s  %s\n' "$sum" "$file" | sha256sum -c - >/dev/null 2>&1; then
-            old=''
-            echo '缓存无效，需重新下载。' >&2
-        fi
+    sb_lock || exit 1
+    if sb_verified "$old" "$sum"; then
+        echo "本地缓存 ${old:0:8} 校验正常。" >&2
+    elif sb_verified "$previous" "$prevsum"; then
+        old=$previous; sum=$prevsum
+        tmp=$(mktemp "$cache/.meta.XXXXXXXX") || exit 1
+        printf '%s %s\n' "$old" "$sum" > "$tmp" && mv -f "$tmp" "$cache/current" || exit 1
+        echo "当前缓存无效，已恢复上一有效版本 ${old:0:8}。" >&2
+    else
+        old=''; sum=''; echo '暂无有效缓存。' >&2
     fi
     echo '正在检查 Reality-SNI-Check.sh 更新…' >&2
     latest=$("${fetch[@]}" "https://api.github.com/repos/$repo/commits?sha=main&path=$file&per_page=1" | jq -er '.[0].sha') || latest=''
     if [[ $latest =~ ^[0-9a-f]{40}$ ]]; then
         if [[ $latest == "$old" ]]; then
             sb_prune_cache "$cache"
-            echo "已是最新版本 ${old:0:8}，使用本地缓存。" >&2
-            return 0
+            echo "已是最新版 ${old:0:8}，复用缓存。" >&2
+            cp "$cache/$old.sh" "$file"; exit $?
         fi
-        echo "下载检测脚本 ${latest:0:8}…" >&2
-        if "${fetch[@]}" "https://raw.githubusercontent.com/$repo/$latest/$file" -o candidate &&
-           bash -n candidate && grep -Fq '本机最优 SNI 排名' candidate &&
-           grep -Eq '2\).*run_selected.*CAT_KEYS' candidate && grep -Fq '[全合规]' candidate &&
-           digest=$(sha256sum candidate); then
-            digest=${digest%% *}
-            tmp=$(mktemp "$cache/.new.XXXXXXXX") || return 1
-            if cp candidate "$tmp" && mv -f "$tmp" "$cache/$latest.sh" &&
-               tmp=$(mktemp "$cache/.meta.XXXXXXXX") && printf '%s %s %s\n' "$latest" "$digest" "$old" > "$tmp" &&
-               mv -f "$tmp" "$cache/current"; then
-                mv candidate "$file" || return 1
-                sb_prune_cache "$cache"
-                echo "已更新缓存至 ${latest:0:8}。" >&2
-                return 0
-            fi
-            rm -f -- "$tmp"
-        fi
+        ref=$latest
+    elif [[ $old ]]; then
+        echo "API 暂不可用，使用已验证缓存 ${old:0:8}。" >&2
+        cp "$cache/$old.sh" "$file"; exit $?
+    else
+        ref=main; tag=内容摘要
+        echo 'API 暂不可用且无有效缓存，尝试从 main 下载。' >&2
     fi
-    [[ $old ]] || return 1
-    echo "检查或更新失败，使用已校验缓存 ${old:0:8}。" >&2
+    if "${fetch[@]}" "https://raw.githubusercontent.com/$repo/$ref/$file" -o candidate &&
+       sb_compatible candidate && digest=$(sha256sum candidate); then
+        digest=${digest%% *}
+        [[ $ref == main ]] && latest=${digest:0:40}
+        tmp=$(mktemp "$cache/.new.XXXXXXXX") || exit 1
+        if cp candidate "$tmp" && mv -f "$tmp" "$cache/$latest.sh" &&
+           tmp=$(mktemp "$cache/.meta.XXXXXXXX") && printf '%s %s %s %s\n' "$latest" "$digest" "$old" "$sum" > "$tmp" &&
+           mv -f "$tmp" "$cache/current"; then
+            mv candidate "$file" || exit 1
+            sb_prune_cache "$cache"
+            echo "已更新检测脚本（$tag ${latest:0:8}）。" >&2
+            exit 0
+        fi
+        rm -f -- "$tmp"
+    fi
+    [[ $old ]] || exit 1
+    echo "更新失败，继续使用已验证缓存 ${old:0:8}。" >&2
+    cp "$cache/$old.sh" "$file"
 )
 sb_check() (
     set -o pipefail
@@ -113,12 +173,16 @@ sb_check() (
     trap 'rm -rf -- "$d"' EXIT
     cd "$d" || exit 1
     sb_fetch_checker || exit 1
+    local keys
+    keys=$(sb_keys Reality-SNI-Check.sh) || exit 1
+    printf 'SB_KEYS:%s\n' "$keys"
     unset SNI_HOSTS
     if [[ $1 ]]; then
         bash ./Reality-SNI-Check.sh -c "$1" </dev/null | tee result.log >&2 || exit 1
     else
         printf '2\n\n0\n' | bash ./Reality-SNI-Check.sh | tee result.log >&2 || exit 1
     fi
+    grep -Fq '本机最优 SNI 排名' result.log || exit 1
     cat result.log
 )
 sb_valid_host() {
@@ -136,6 +200,7 @@ sb_choose() {
         aws.amazon.com
     )
     local line n h t badge started= seen=' ' i=0 full=0 item
+    local empty_ok= choice confirm
     local -a names=() good=() backup=()
     while IFS= read -r line; do
         [[ $line == *'本机最优 SNI 排名'* ]] && { started=1; continue; }
@@ -154,7 +219,15 @@ sb_choose() {
     done <<< "$1"
     full=${#good[@]}
     echo '【全合规推荐】' >&2
-    (( full )) || echo '  暂无全合规推荐，不设默认项。' >&2
+    if (( !full )); then
+        if (( ${#backup[@]} )); then
+            echo '  仅有次优候选，请明确选择并确认。' >&2
+        elif [[ $started && $1 == *'没有可推荐的站点'* ]]; then
+            empty_ok=1; echo '  本次无推荐结果，回车使用大厂随机SNI。' >&2
+        else
+            echo '  无可识别排名，请手动选择。' >&2
+        fi
+    fi
     for item in "${good[@]}" "${backup[@]}"; do
         (( i == full )) && echo '【次优候选 · 非全合规】' >&2
         read -r h t badge <<< "$item"
@@ -167,33 +240,45 @@ sb_choose() {
     while :; do
         if (( full )); then
             printf '请选择 SNI（回车默认选择 1）：' >&2
+        elif [[ $empty_ok ]]; then
+            printf '请选择 SNI（回车默认 R）：' >&2
         else
             printf '请选择 SNI（无默认项）：' >&2
         fi
         IFS= read -r n || return 1
         [[ -z $n && $full -gt 0 ]] && n=1
+        [[ -z $n && $empty_ok ]] && n=r
+        choice=0
         case ${n,,} in
             q) return 1 ;;
             t) sb_categories=''; return 2 ;;
             c) sb_pick_categories || return 1; return 2 ;;
             r|auto) is_servername=${servername_list[RANDOM % ${#servername_list[@]}]} ;;
             a) (( i )) || { echo '本轮没有可选结果。' >&2; continue; }
-               is_servername=${names[RANDOM % i]} ;;
+               choice=$((1 + RANDOM % i)) ;;
             m) printf '请输入域名（仅检查格式，回车返回）：' >&2
                 IFS= read -r h || return 1
                 [[ $h ]] || continue
                 sb_valid_host "$h" || { echo '域名格式错误，请重新选择。' >&2; continue; }
                 is_servername=${h,,} ;;
-            [1-6]) (( n <= i )) || continue; is_servername=${names[n-1]} ;;
+            [1-6]) (( n <= i )) || continue; choice=$n ;;
             *) echo '请输入有效序号或菜单字母。' >&2; continue ;;
         esac
+        if (( choice )); then
+            if (( choice > full )); then
+                printf '次优候选 %s 未完全合规，仍要使用？[y/N]：' "${names[choice-1]}" >&2
+                IFS= read -r confirm || return 1
+                [[ ${confirm,,} == y || ${confirm,,} == yes ]] || continue
+            fi
+            is_servername=${names[choice-1]}
+        fi
         echo "已选择：$is_servername" >&2; return 0
     done
 }
 sb_pick_categories() {
-    local raw key invalid allowed='cdn cloud tech fin edu media social gaming ecom region'
+    local raw key invalid allowed=${sb_allowed:-"cdn cloud tech fin edu media social gaming ecom region"}
     local -a keys=()
-    printf '%s\n' 'cdn 全球CDN | cloud 云服务 | tech 科技 | fin 金融 | edu 教育' 'media 流媒体 | social 社交 | gaming 游戏 | ecom 电商 | region 区域' >&2
+    printf '可用分类：%s\n' "$allowed" >&2
     while :; do
         printf '输入分类代码（空格或逗号分隔，回车全部，q 取消）：' >&2
         IFS= read -r raw || return 1
@@ -209,10 +294,12 @@ sb_pick_categories() {
     done
 }
 sb_sni() {
-    local report sb_categories='' rc
+    local report sb_categories='' sb_allowed='' header rc
     while :; do
         echo "正在检测：${sb_categories:-全部分类}…" >&2
         report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果，可重试、随机或手填。' >&2; report=; }
+        header=${report%%$'\n'*}
+        if [[ $header == SB_KEYS:* ]]; then sb_allowed=${header#SB_KEYS:}; fi
         sb_choose "$report" && return 0
         rc=$?; (( rc == 2 )) || return 1
     done
@@ -240,4 +327,12 @@ sb_setup() {
     fi
     if [[ ${is_new_protocol,,} == *reality* ]]; then sb_sni || return 1; fi
     return 0
+}
+
+sb_sni_manager() {
+    case ${1:-test} in
+        test) sb_sni && echo "独立检测结束：$is_servername（未修改节点）" ;;
+        status|clear) sb_cache_cmd "$1" ;;
+        *) echo '用法：sb sni [test|status|clear]' >&2; return 1 ;;
+    esac
 }
