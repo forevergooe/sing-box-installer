@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified 2026-12-27: interactive ports and Reality SNI selection.
 
 author=233boy
 # github=https://github.com/233boy/sing-box
@@ -103,7 +104,7 @@ is_http_port=80
 is_https_port=443
 
 # core ver
-is_core_ver=$($is_core_bin version | head -n1 | cut -d " " -f3)
+[[ $sb_preflight ]] || is_core_ver=$($is_core_bin version | head -n1 | cut -d " " -f3)
 
 if [[ $(pgrep -f $is_core_bin) ]]; then
     is_core_status=$(_green running)
@@ -133,6 +134,11 @@ if [[ -f $is_caddy_bin && -d $is_caddy_dir && $is_caddy_service ]]; then
     fi
 fi
 
+if [[ $sb_preflight ]]; then
+    . "$is_sh_dir/src/interactive.sh" && . "$is_sh_dir/src/core.sh"
+    return $?
+fi
+load interactive.sh || exit 1
 load core.sh
 [[ ! $args ]] && args=main
 main $args

@@ -87,10 +87,9 @@ tmp_var_lists=(
 )
 
 # tmp dir
-tmpdir=$(mktemp -u)
-[[ ! $tmpdir ]] && {
-    tmpdir=/tmp/tmp-$RANDOM
-}
+tmpdir=$(mktemp -d) || exit 1
+sb_install_tmp=$tmpdir
+trap 'rm -rf -- "$sb_install_tmp"' EXIT
 
 # set up var
 for i in ${tmp_var_lists[*]}; do
@@ -105,7 +104,7 @@ load() {
 # wget add --no-check-certificate
 _wget() {
     [[ $proxy ]] && export https_proxy=$proxy
-    wget --no-check-certificate $*
+    wget --no-check-certificate "$@"
 }
 
 # print a mesage
@@ -127,6 +126,7 @@ msg() {
 
 # show help msg
 show_help() {
+    echo '  --non-interactive              只安装基础配置，不创建代理节点'
     echo -e "Usage: $0 [-f xxx | -l | -p xxx | -v xxx | -h]"
     echo -e "  -f, --core-file <path>          自定义 $is_core_name 文件路径, e.g., -f /root/$is_core-linux-amd64.tar.gz"
     echo -e "  -l, --local-install             本地获取安装脚本, 使用当前目录"
@@ -201,6 +201,7 @@ download() {
 
 # get server ip
 get_ip() {
+    [[ $sb_headless ]] && return 0
     export "$(_wget -4 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
     [[ -z $ip ]] && export "$(_wget -6 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
 }
@@ -254,6 +255,7 @@ check_status() {
 pass_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
+        --non-interactive) sb_headless=1; shift ;;
         -f | --core-file)
             [[ -z $2 ]] && {
                 err "($1) 缺少必需参数, 正确使用示例: [$1 /root/$is_core-linux-amd64.tar.gz]"
@@ -302,13 +304,13 @@ pass_args() {
 exit_and_del_tmpdir() {
     rm -rf $tmpdir
     [[ ! $1 ]] && {
-        echo -e "\n$is_err 哦豁.."
-        echo -e "$is_err 安装过程出现错误..."
+        msg err "哦豁.."
+        msg err "安装过程出现错误..."
         echo -e "反馈问题) https://github.com/${is_sh_repo}/issues"
         echo
         exit 1
     }
-    exit
+    exit 0
 }
 
 # main
@@ -316,14 +318,16 @@ main() {
 
     # check old version
     [[ -f $is_sh_bin && -d $is_core_dir/bin && -d $is_sh_dir && -d $is_conf_dir ]] && {
-        err "检测到脚本已安装, 如需重装请使用${green} ${is_core} reinstall ${none}命令."
+        err "检测到脚本已安装, 如需重装，请先备份配置并卸载旧版。"
     }
 
+    sb_headless=
+    [[ -t 0 ]] || sb_headless=1
     # check parameters
-    [[ $# -gt 0 ]] && pass_args $@
+    [[ $# -gt 0 ]] && pass_args "$@"
 
     # show welcome msg
-    clear
+    [[ $sb_headless ]] || clear
     echo
     echo "........... $is_core_name script by $author .........."
     echo
@@ -332,9 +336,6 @@ main() {
     msg warn "开始安装..."
     [[ $is_core_ver ]] && msg warn "${is_core_name} 版本: ${yellow}$is_core_ver${none}"
     [[ $proxy ]] && msg warn "使用代理: ${yellow}$proxy${none}"
-    # create tmpdir
-    mkdir -p $tmpdir
-    trap 'rm -rf -- "$tmpdir"' EXIT
     # if is_core_file, copy file
     [[ $is_core_file ]] && {
         cp -f $is_core_file $is_core_ok
@@ -398,17 +399,31 @@ main() {
     fi
 
     # get server ip.
-    [[ ! $ip ]] && {
+    [[ ! $ip && ! $sb_headless ]] && {
         msg err "获取服务器 IP 失败."
         exit_and_del_tmpdir
     }
+
+    # The checker needs jq before the configuration wizard starts.
+    if [[ $jq_not_found ]]; then
+        mv -f "$is_jq_ok" /usr/bin/jq && chmod +x /usr/bin/jq || exit 1
+        unset jq_not_found
+    fi
+    if ! type -P qrencode >/dev/null; then
+        if [[ $cmd =~ apk ]]; then
+            apk add libqrencode-tools >/dev/null 2>&1
+        else
+            install_pkg qrencode
+        fi
+        type -P qrencode >/dev/null || warn '未安装 qrencode，使用 sb qr 前请手动安装。'
+    fi
 
     # create sh dir...
     mkdir -p $is_sh_dir
 
     # copy sh file or unzip sh zip file.
     if [[ $local_install ]]; then
-        cp -rf $PWD/* $is_sh_dir
+        cp -rf "$PWD/src" "$PWD/install.sh" "$PWD/$is_core.sh" "$PWD/LICENSE" "$is_sh_dir/" || exit 1
     else
         tar zxf $is_sh_ok --strip-components 1 -C $is_sh_dir
     fi
@@ -430,52 +445,24 @@ main() {
     ln -sf $is_sh_dir/$is_core.sh $is_sh_bin
     ln -sf $is_sh_dir/$is_core.sh ${is_sh_bin/$is_core/sb}
 
-    # jq
-    [[ $jq_not_found ]] && mv -f $is_jq_ok /usr/bin/jq
-
     # chmod
-    chmod +x $is_core_bin $is_sh_bin /usr/bin/jq ${is_sh_bin/$is_core/sb}
+    chmod +x $is_core_bin $is_sh_bin ${is_sh_bin/$is_core/sb} || exit 1
 
     # create log dir
     mkdir -p $is_log_dir
 
-    # 兼容已有 Caddy (例如卸载 sing-box 时保留了 Caddy): 读取其端口供安装前预检使用
-    is_http_port=80
-    is_https_port=443
-    is_caddy_bin=/usr/local/bin/caddy
-    is_caddy_dir=/etc/caddy
-    is_caddyfile=$is_caddy_dir/Caddyfile
-    is_caddy_conf=$is_caddy_dir/$author
-    if [[ -f $is_caddy_bin && -d $is_caddy_dir ]]; then
-        if [[ $is_systemd && $(systemctl list-units --full -all 2>/dev/null | grep caddy.service) ]] || [[ $is_openrc && -f /etc/init.d/caddy ]]; then
-            is_caddy=1
-            is_tmp_http_port=$(grep -E '^ {2,}http_port|^http_port' $is_caddyfile 2>/dev/null | grep -E -o [0-9]+)
-            is_tmp_https_port=$(grep -E '^ {2,}https_port|^https_port' $is_caddyfile 2>/dev/null | grep -E -o [0-9]+)
-            [[ $is_tmp_http_port ]] && is_http_port=$is_tmp_http_port
-            [[ $is_tmp_https_port ]] && is_https_port=$is_tmp_https_port
-        fi
-    fi
-
-    # 首次安装依赖: 本地生成二维码所需的 qrencode (Alpine 包名为 libqrencode-tools)
-    # 安装失败只警告, 不中断安装; 已有 qrencode 时跳过
-    if ! type -P qrencode >/dev/null; then
-        if [[ $cmd =~ apk ]]; then
-            apk add libqrencode-tools >/dev/null 2>&1
-        else
-            install_pkg qrencode
-        fi
-        type -P qrencode >/dev/null || warn "未安装 qrencode, 使用二维码功能前请手动安装."
-    fi
-
-    # 安装服务前完成协议选择、端口设置与 Reality SNI 选择 (非交互环境跳过, 只写入基础配置)
-    if [[ -t 0 ]]; then
-        is_core_ver=$($is_core_bin version | head -n1 | cut -d " " -f3)
-        load core.sh
-        preflight
+    # Complete interactive choices before writing the service or config.
+    sb_preflight=1
+    . "$is_sh_dir/src/init.sh" || exit 1
+    unset sb_preflight is_use_port is_new_protocol is_no_auto_tls port is_servername
+    if [[ ! $sb_headless ]]; then
+        ask set_protocol
+        sb_setup || exit 1
+        sb_prepared=1
     fi
 
     # show a tips msg
-    _green "生成配置文件..."
+    msg ok "生成配置文件..."
 
     # create service
     load systemd.sh
@@ -485,28 +472,23 @@ main() {
     # create condf dir
     mkdir -p $is_conf_dir
 
-    # 不再自动生成 Hy2 配置: 由用户手动选择配置类型并设置端口
-    is_main_start=1
-    if [[ -t 0 ]]; then
-        add
-    else
-        load core.sh
-        # 非交互环境: 只写入基础 config.json, 不自动创建任何代理配置
+    is_core_ver=$("$is_core_bin" version | head -n1 | cut -d ' ' -f3)
+    if [[ $sb_headless ]]; then
         create config.json
-        warn "脚本已安装完成, 但当前标准输入不是交互终端, 无法手动选择配置类型与端口."
-        msg "请登录服务器后运行: $(_green $is_core) 进入菜单创建配置."
+        [[ -s $is_config_json ]] || exit 1
+        echo '非交互安装：未创建代理节点。请在终端运行 sb add 添加配置。'
+    else
+        is_main_start=1
+        add
+        [[ -s $is_config_json && -s $is_json_file ]] || exit 1
     fi
     # wait for background tasks (e.g., OpenRC service start)
     wait
     # 安装结束后进行配置检查
-    if ! $is_core_bin check -c $is_config_json -C $is_conf_dir; then
-        echo -e "\n$is_err 配置检查失败, 请根据上面的错误信息修复配置后重试."
-        exit_and_del_tmpdir
-    fi
-    _green "配置检查通过."
+    "$is_core_bin" check -c "$is_config_json" -C "$is_conf_dir" || exit 1
     # remove tmp dir and exit.
     exit_and_del_tmpdir ok
 }
 
 # start.
-main $@
+main "$@"

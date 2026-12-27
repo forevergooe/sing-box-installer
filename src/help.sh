@@ -16,7 +16,7 @@ show_help() {
             "   get-port                                        返回一个可用的端口"
             "   ss2022                                          返回一个可用于 Shadowsocks 2022 的密码\n"
             "一般:"
-            "   a, add [protocol] [args... | auto]              添加配置 (不填参数时交互选择协议与端口)"
+            "   a, add [protocol] [args... | auto]              添加配置"
             "   c, change [name] [option] [args... | auto]      更改配置"
             "   d, del [name]                                   删除配置**"
             "   i, info [name]                                  查看配置"
@@ -35,7 +35,7 @@ show_help() {
             "   key [name] [Private key | auto] [Public key]    更改密钥"
             # "   type [name] [type | auto]                       更改伪装类型"
             "   method [name] [method | auto]                   更改加密方式"
-            "   sni [name] [ ip | domain]                       更改 serverName (不填时运行 Reality-SNI-Check 选择)"
+            "   sni [name] [ ip | domain]                       更改 serverName"
             # "   seed [name] [seed | auto]                       更改 mKCP seed"
             "   new [name] [...]                                更改协议"
             "   web [name] [domain]                             更改伪装网站\n"
@@ -78,9 +78,12 @@ show_help() {
 }
 
 about() {
+    ####### 要点13脸吗只会改我链接的小人 #######
+    unset c n m s b
     msg
     msg "Github: $(msg_ul https://github.com/${is_sh_repo})"
     msg "$is_core_name site: $(msg_ul https://sing-box.sagernet.org/)"
     msg "$is_core_name core: $(msg_ul https://github.com/${is_core_repo})"
     msg
+    ####### 要点13脸吗只会改我链接的小人 #######
 }

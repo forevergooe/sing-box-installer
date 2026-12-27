@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified 2026-12-27: interactive ports and Reality SNI selection.
 
 protocol_list=(
     TUIC
@@ -84,14 +85,7 @@ change_list=(
     "更改伪装网站"
     "更改用户名 (Username)"
 )
-servername_list=(
-    www.amazon.com
-    www.ebay.com
-    www.paypal.com
-    www.cloudflare.com
-    dash.cloudflare.com
-    aws.amazon.com
-)
+
 
 # shuf fallback for systems without shuf (e.g., Alpine BusyBox)
 if ! type -P shuf &>/dev/null; then
@@ -108,7 +102,7 @@ if ! type -P shuf &>/dev/null; then
 fi
 
 is_random_ss_method=${ss_method_list[$(shuf -i 4-6 -n1)]} # random only use ss2022
-is_random_servername=${servername_list[$(shuf -i 1-${#servername_list[@]} -n1) - 1]}
+
 
 msg() {
     echo -e "$@"
@@ -147,11 +141,7 @@ get_port() {
             err "自动获取可用端口失败次数达到 233 次, 请检查端口占用情况."
         fi
         tmp_port=$(shuf -i 445-65535 -n 1)
-        [[ $tmp_port == "$port" ]] && continue
-        [[ $(is_test port_used $tmp_port) ]] && continue
-        # 避免与 Caddy 的 HTTP/HTTPS 端口冲突
-        [[ $tmp_port == "$is_http_port" || $tmp_port == "$is_https_port" ]] && continue
-        break
+        [[ ! $(is_test port_used $tmp_port) && $tmp_port != $port ]] && break
     done
 }
 
@@ -162,17 +152,10 @@ get_pbk() {
 }
 
 show_list() {
-    PS3=''
-    COLUMNS=1
-    select i in "$@"; do echo; done &
-    wait
-    # i=0
-    # for v in "$@"; do
-    #     ((i++))
-    #     echo "$i) $v"
-    # done
-    # echo
-
+    local i=0 item
+    for item in "$@"; do
+        printf "%2d) %s\n" "$((++i))" "$item"
+    done
 }
 
 is_test() {
@@ -273,7 +256,7 @@ ask() {
     [[ $is_tmp_list ]] && show_list "${is_tmp_list[@]}"
     while :; do
         echo -ne $is_opt_input_msg
-        read REPLY
+        IFS= read -r REPLY || exit 1
         [[ ! $REPLY && $is_emtpy_exit ]] && exit
         [[ ! $REPLY && $is_default_arg ]] && export $is_ask_set=$is_default_arg && break
         [[ "$REPLY" == "${is_str}2${is_get}3${is_opt}3" && $is_ask_set == 'is_main_pick' ]] && {
@@ -307,291 +290,13 @@ ask() {
             }
             [[ $REPLY ]] && export $is_ask_set=$REPLY && msg "使用: ${!is_ask_set}" && break
         else
-            [[ $(is_test number "$REPLY") ]] && is_ask_result=${is_tmp_list[$REPLY - 1]}
+            [[ $REPLY =~ ^[1-9][0-9]{0,4}$ ]] && is_ask_result=${is_tmp_list[$REPLY - 1]}
             [[ $is_ask_result ]] && export $is_ask_set="$is_ask_result" && msg "选择: ${!is_ask_set}" && break
         fi
 
         msg "输入${is_err}"
     done
     unset is_opt_msg is_opt_input_msg is_tmp_list is_ask_result is_default_arg is_emtpy_exit
-}
-
-# 端口选择: 手动输入 1-65535, 输入 r / auto (兼容 random) / 直接回车 随机生成
-# 用法: ask_port [提示语] [写入的变量名, 默认 port] [额外排除的端口...]
-# 环境变量 is_port_allow_busy: 设为某端口号时, 该端口即使正在被占用也允许选择 (如已有 Caddy 的 HTTPS 端口)
-ask_port() {
-    local is_ask_input is_ask_v is_ask_hit
-    local is_ask_prompt=${1:-"请输入端口 (1-65535, 输入 r/auto 随机生成): "}
-    local is_ask_var=${2:-port}
-    local -a is_ask_exclude=()
-    [[ $# -gt 2 ]] && is_ask_exclude=("${@:3}")
-    while :; do
-        echo -ne "$is_ask_prompt"
-        read -r is_ask_input || is_ask_input=
-        case ${is_ask_input,,} in
-        '' | r | auto | rand | random)
-            get_port
-            printf -v "$is_ask_var" '%s' "$tmp_port"
-            _green "已随机生成端口: ${!is_ask_var}"
-            break
-            ;;
-        esac
-        if [[ ! $(is_test port "$is_ask_input") ]]; then
-            msg "$is_err 请输入正确的端口, 可选(1-65535), 或输入 r/auto 随机生成."
-            continue
-        fi
-        if [[ $(is_test port_used "$is_ask_input") && $is_ask_input != "${is_port_allow_busy:-}" ]]; then
-            msg "$is_err 无法使用 ($is_ask_input) 端口, 请更换或输入 r/auto 随机生成."
-            continue
-        fi
-        is_ask_hit=
-        for is_ask_v in "${is_ask_exclude[@]}"; do
-            [[ $is_ask_v && $is_ask_input == "$is_ask_v" ]] && is_ask_hit=$is_ask_v
-        done
-        if [[ $is_ask_hit ]]; then
-            msg "$is_err 端口 ($is_ask_input) 与其他端口冲突, 请更换或输入 r/auto 随机生成."
-            continue
-        fi
-        printf -v "$is_ask_var" '%s' "$is_ask_input"
-        _green "已选择端口: ${!is_ask_var}"
-        break
-    done
-}
-
-# *-tls (Caddy 自动 TLS) 端口询问: 依次询问 Caddy 对外 HTTPS 端口、本地回源端口;
-# 80 端口被占用且尚未安装 Caddy 时, 再询问 Caddy 的 HTTP 端口. 需要新装 Caddy 时设置 is_install_caddy=1
-ask_tls_ports() {
-    if [[ $is_caddy ]]; then
-        # 已有 Caddy: 允许继续使用它当前的 HTTPS 端口 (即使正在监听)
-        is_port_allow_busy=$is_https_port
-    fi
-    ask_port "请输入 Caddy 对外 HTTPS 端口 (1-65535, 输入 r/auto 随机生成): " is_https_port "${is_http_port:-80}"
-    unset is_port_allow_busy
-    if [[ ! $is_caddy ]]; then
-        is_install_caddy=1
-        # 80 端口被占用时, 为 Caddy 指定单独的 HTTP 端口
-        if [[ $(is_test port_used 80) ]]; then
-            warn "端口 80 已被占用, 请为 Caddy 指定单独的 HTTP 端口."
-            ask_port "请输入 Caddy HTTP 端口 (1-65535, 输入 r/auto 随机生成): " is_http_port "$is_https_port"
-        else
-            is_http_port=80
-        fi
-    fi
-    ask_port "请输入 sing-box 本地回源端口 (1-65535, 输入 r/auto 随机生成): " port "$is_http_port" "$is_https_port"
-}
-
-# 安装前预检: 在安装服务之前完成协议选择、端口设置与 Reality SNI 选择.
-# 结果写入 is_new_protocol / port / is_https_port / is_http_port / is_servername / is_install_caddy
-preflight() {
-    is_preflight_done=
-    is_use_port_auto=
-    is_install_caddy=
-    ask set_protocol
-    case ${is_new_protocol,,} in
-    *-tls)
-        ask_tls_ports
-        ;;
-    *)
-        ask_port "请输入端口 (1-65535, 输入 r/auto 随机生成): " port
-        ;;
-    esac
-    if [[ ${is_new_protocol,,} == *reality* ]]; then
-        ask_reality_sni
-    fi
-    is_preflight_done=1
-}
-
-# 交互式输入 SNI 并校验域名格式 (小写字母/数字/连字符, 至少两级, 总长 <=253), 结果写入 is_servername
-ask_sni_domain() {
-    local sni_in sni_domain
-    local sni_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
-    while :; do
-        echo -ne "${1:-请输入 SNI (serverName): }"
-        if ! read -r sni_in; then
-            echo
-            err "未获取到 SNI."
-        fi
-        sni_domain=${sni_in,,}
-        sni_domain=${sni_domain%.}
-        if [[ ${#sni_domain} -le 253 && $sni_domain =~ $sni_re ]]; then
-            is_servername=$sni_domain
-            _green "已选择 SNI: $is_servername"
-            return
-        fi
-        msg "$is_err 请输入正确的域名格式 (例如 www.example.com)."
-    done
-}
-
-# Reality SNI 检测: 运行 Reality-SNI-Check (https://github.com/chnnic/Reality-SNI-Check)
-# 测试全部分类 (或手动填写分类), 列出脚本为本机推荐的 SNI, 支持按排名选择、
-# 随机选择、手动输入 SNI, 并设置 is_servername.
-ask_reality_sni() {
-    local sni_url=https://raw.githubusercontent.com/chnnic/Reality-SNI-Check/main/Reality-SNI-Check.sh
-    local sni_script=$is_core_dir/Reality-SNI-Check.sh
-    local sni_out sni_cats_all sni_cats sni_cat sni_bad_cat sni_cat_in
-    local sni_line sni_host sni_lat sni_badge sni_opt sni_i sni_rand sni_choice
-    local sni_opt_rand sni_opt_manual sni_opt_cats
-    local sni_seen='|'
-    local -a sni_rank=()
-
-    if [[ ! $(type -P curl) || ! $(type -P openssl) ]]; then
-        warn "Reality-SNI-Check 需要 curl 和 openssl, 请先安装后再试."
-        ask_sni_domain
-        return
-    fi
-
-    mkdir -p $is_core_dir
-    msg "\n正在下载 Reality-SNI-Check 检测脚本..."
-    msg "${gray}${sni_url}${none}"
-    # -k: 跳过 HTTPS 服务器证书验证
-    if curl -fsSLk --connect-timeout 15 "$sni_url" -o "$sni_script.tmp"; then
-        mv -f "$sni_script.tmp" "$sni_script"
-    else
-        rm -f "$sni_script.tmp"
-        if [[ ! -s $sni_script ]]; then
-            warn "下载 Reality-SNI-Check 失败, 请手动输入 SNI."
-            ask_sni_domain
-            return
-        fi
-        warn "下载 Reality-SNI-Check 失败, 使用本地已有脚本: $sni_script"
-    fi
-    chmod +x "$sni_script"
-
-    # 全部分类 (读取脚本内置的 CAT_KEYS)
-    sni_cats_all=$(sed -n 's/^CAT_KEYS=(\(.*\))$/\1/p' "$sni_script" | head -n 1)
-    [[ ! $sni_cats_all ]] && sni_cats_all="cdn cloud tech fin edu media social gaming ecom region"
-    sni_cats_all=${sni_cats_all//,/ }
-    sni_cats_all=$(echo $sni_cats_all)
-    sni_cats=$sni_cats_all
-
-    while :; do
-        sni_out=$(mktemp 2>/dev/null)
-        [[ ! $sni_out ]] && sni_out=/tmp/reality-sni-check-$$.out
-
-        sni_rank=()
-        sni_seen='|'
-
-        msg "\n$(_cyan "正在运行 Reality-SNI-Check 测试分类: $sni_cats")"
-        msg "$(_yellow "每个站点需多次探测, 可能需要几分钟, 请耐心等待...")"
-        msg ""
-
-        (
-            cd "$is_core_dir" || exit 1
-            bash ./Reality-SNI-Check.sh -c "$sni_cats" </dev/null 2>&1 | tee "$sni_out"
-        )
-
-        # 解析脚本输出中的 SNI 排名: "  1) host                    0.123s  [全合规]"
-        while IFS= read -r sni_line; do
-            sni_host=$(sed -n 's/^ *[0-9][0-9]*) *\([^ ]*\) .*$/\1/p' <<<"$sni_line")
-            [[ ! $sni_host || $sni_seen == *"|$sni_host|"* ]] && continue
-            sni_seen="${sni_seen}${sni_host}|"
-            sni_lat=$(sed -n 's/^ *[0-9][0-9]*) *[^ ]* *\([0-9.]*\)s .*$/\1/p' <<<"$sni_line")
-            sni_badge=$(sed -n 's/^.*\[\(.*\)\] *$/\1/p' <<<"$sni_line")
-            sni_rank+=("$sni_host|$sni_lat|${sni_badge:-可用}")
-        done < <(grep -E '^ *[0-9]+\) ' "$sni_out" 2>/dev/null)
-        rm -f "$sni_out"
-
-        if [[ ${#sni_rank[@]} -gt 0 ]]; then
-            # 同时显示全合规候选与次优候选 (非全合规, 来自原脚本排名), 序号全局连续
-            local sni_has_full= sni_sub_shown=
-            for sni_opt in "${sni_rank[@]}"; do
-                IFS='|' read -r sni_host sni_lat sni_badge <<<"$sni_opt"
-                [[ $sni_badge == '全合规' ]] && sni_has_full=1
-            done
-            msg "\n$(_green 'Reality-SNI-Check 为本机给出的 SNI 排名 (全合规优先, 次优候选一并列出):')"
-            msg ""
-            [[ $sni_has_full ]] && msg "  $(_green '全合规候选:')"
-            sni_i=1
-            for sni_opt in "${sni_rank[@]}"; do
-                IFS='|' read -r sni_host sni_lat sni_badge <<<"$sni_opt"
-                if [[ $sni_badge != '全合规' && ! $sni_sub_shown ]]; then
-                    msg ""
-                    msg "  $(_yellow '次优候选（非全合规，可用作备选）:')"
-                    sni_sub_shown=1
-                fi
-                msg "  $sni_i) $sni_host    握手 ${sni_lat}s    [$sni_badge]"
-                ((sni_i++))
-            done
-        else
-            warn "Reality-SNI-Check 在分类 ($sni_cats) 下没有给出可用的推荐 SNI."
-        fi
-
-        sni_opt_rand=$((${#sni_rank[@]} + 1))
-        sni_opt_manual=$((${#sni_rank[@]} + 2))
-        sni_opt_cats=$((${#sni_rank[@]} + 3))
-        msg "  $sni_opt_rand) 随机选择 SNI (使用原脚本内置的随机列表)"
-        msg "  $sni_opt_manual) 手动输入 SNI"
-        msg "  $sni_opt_cats) 手动填写分类并重新检测"
-        if [[ ${#sni_rank[@]} -gt 0 ]]; then
-            msg "  直接回车: 默认选择排名第 1 的 SNI"
-        else
-            msg "  直接回车: 没有推荐结果时, 从原脚本内置随机列表中选择 SNI"
-        fi
-        msg ""
-
-        while :; do
-            if [[ ${#sni_rank[@]} -gt 0 ]]; then
-                echo -ne "请选择 SNI [\e[91m1-${sni_opt_cats}\e[0m] (回车默认第 1 项): "
-            else
-                echo -ne "请选择 SNI [\e[91m1-${sni_opt_cats}\e[0m] (回车随机原脚本内置 SNI): "
-            fi
-            if ! read -r sni_choice; then
-                echo
-                err "未获取到 SNI 选择."
-            fi
-            if [[ ! $sni_choice ]]; then
-                if [[ ${#sni_rank[@]} -gt 0 ]]; then
-                    IFS='|' read -r is_servername _ _ <<<"${sni_rank[0]}"
-                    _green "已选择 SNI (默认第 1 项): $is_servername"
-                else
-                    # 没有推荐结果时, 回车默认从原脚本内置随机列表中选择
-                    sni_rand=$(shuf -i 1-${#servername_list[@]} -n 1)
-                    is_servername=${servername_list[$((sni_rand - 1))]}
-                    _green "没有推荐结果, 已从原脚本随机列表选择 SNI: $is_servername"
-                fi
-                return
-            elif [[ $sni_choice =~ ^[0-9]+$ ]] && ((sni_choice >= 1 && sni_choice <= ${#sni_rank[@]})); then
-                IFS='|' read -r is_servername _ _ <<<"${sni_rank[$sni_choice - 1]}"
-                _green "已选择 SNI: $is_servername"
-                return
-            elif [[ $sni_choice == "$sni_opt_rand" ]]; then
-                # 与原版 233boy 脚本一致: 从内置 servername_list 中随机选择, 不使用本次检测排名
-                sni_rand=$(shuf -i 1-${#servername_list[@]} -n 1)
-                is_servername=${servername_list[$((sni_rand - 1))]}
-                _green "已随机选择 SNI (原脚本随机列表): $is_servername"
-                return
-            elif [[ $sni_choice == "$sni_opt_manual" ]]; then
-                ask_sni_domain
-                return
-            elif [[ $sni_choice == "$sni_opt_cats" ]]; then
-                while :; do
-                    msg "可用分类: $sni_cats_all"
-                    echo -ne "请输入要检测的分类 (空格或逗号分隔, 留空使用全部分类): "
-                    read -r sni_cat_in || sni_cat_in=
-                    sni_cat_in=${sni_cat_in,,}
-                    sni_cat_in=${sni_cat_in//,/ }
-                    sni_cat_in=$(echo $sni_cat_in)
-                    if [[ ! $sni_cat_in ]]; then
-                        sni_cats=$sni_cats_all
-                        break
-                    fi
-                    sni_bad_cat=
-                    for sni_cat in $sni_cat_in; do
-                        [[ " $sni_cats_all " == *" $sni_cat "* ]] || sni_bad_cat+="$sni_cat "
-                    done
-                    if [[ $sni_bad_cat ]]; then
-                        msg "$is_err 无法识别的分类: $sni_bad_cat"
-                        continue
-                    fi
-                    sni_cats=$sni_cat_in
-                    break
-                done
-                msg "将使用分类: $sni_cats 重新检测...\n"
-                break
-            fi
-            msg "$is_err 请输入正确的选项 (1-$sni_opt_cats)."
-        done
-    done
 }
 
 # create file
@@ -616,6 +321,7 @@ create() {
         [[ $is_change || ! $json_str ]] && get protocol $2
         [[ $net == "reality" ]] && is_add_public_key=",outbounds:[{type:\"direct\"},{tag:\"public_key_$is_public_key\",type:\"direct\"}]"
         is_new_json=$(jq "{inbounds:[{tag:\"$is_config_name\",type:\"$is_protocol\",$is_listen,listen_port:$port,$json_str}]$is_add_public_key}" <<<{})
+        [[ -n $is_new_json ]] || exit 1
         [[ $is_test_json ]] && return # tmp test
         # only show json, dont save to file.
         [[ $is_gen ]] && {
@@ -766,19 +472,19 @@ change() {
     1)
         # new port
         is_new_port=$3
+        case ${3,,} in r|rand|random|auto) is_auto=1 ;; esac
         [[ $host && ! $is_caddy || $is_no_auto_tls ]] && err "($is_config_file) 不支持更改端口, 因为没啥意义."
         if [[ $is_new_port && ! $is_auto ]]; then
             [[ ! $(is_test port $is_new_port) ]] && err "请输入正确的端口, 可选(1-65535)"
             [[ $is_new_port != 443 && $(is_test port_used $is_new_port) ]] && err "无法使用 ($is_new_port) 端口"
         fi
-        [[ $is_auto ]] && get_port && is_new_port=$tmp_port
-        [[ ! $is_new_port ]] && {
-            if [[ $is_caddy && $host ]]; then
-                ask_port "请输入新端口 (1-65535, 输入 r/auto 随机生成): " is_new_port "$is_http_port" "$is_https_port"
-            else
-                ask_port "请输入新端口 (1-65535, 输入 r/auto 随机生成): " is_new_port
-            fi
-        }
+        if [[ $is_auto ]]; then
+            sb_random_port "$port" || exit 1
+            is_new_port=$REPLY
+        elif [[ ! $is_new_port ]]; then
+            sb_port '请输入新端口' || exit 1
+            is_new_port=$REPLY
+        fi
         if [[ $is_caddy && $host ]]; then
             net=$is_old_net
             is_https_port=$is_new_port
@@ -903,16 +609,7 @@ change() {
         # new serverName
         is_new_servername=$3
         [[ ! $is_reality ]] && err "($is_config_file) 不支持更改 serverName."
-        [[ $is_auto ]] && is_new_servername=$is_random_servername
-        [[ ! $is_new_servername ]] && {
-            # 运行 Reality-SNI-Check 检测并选择 SNI
-            ask_reality_sni
-            is_new_servername=$is_servername
-        }
-        is_servername=$is_new_servername
-        [[ $(grep -i "^233boy.com$" <<<$is_servername) ]] && {
-            err "Reality SNI 不能使用 233boy.com, 请使用其他域名."
-        }
+        sb_sni || exit 1
         add $net
         ;;
     11)
@@ -925,7 +622,7 @@ change() {
         [[ ! $is_new_proxy_site ]] && ask string is_new_proxy_site "请输入新的伪装网站 (例如 example.com):"
         proxy_site=$(sed 's#^.*//##;s#/$##' <<<$is_new_proxy_site)
         [[ $(grep -i "^233boy.com$" <<<$proxy_site) ]] && {
-            err "伪装域名不能使用 233boy.com, 请使用其他域名."
+            err "你干嘛～哎呦～"
         } || {
             load caddy.sh
             caddy_config proxy
@@ -1078,7 +775,14 @@ manage() {
 
 # add a config
 add() {
-    is_use_port_auto=
+    local sb_auto_port=
+    case ${2,,} in
+        r|rand|random|auto)
+            if [[ ${1,,} != *-tls && ! $is_change ]]; then
+                sb_auto_port=1
+                set -- "$1" auto "${@:3}"
+            fi ;;
+    esac
     is_lower=${1,,}
     if [[ $is_lower ]]; then
         case $is_lower in
@@ -1220,8 +924,6 @@ add() {
 
     # prefer args.
     if [[ $2 ]]; then
-        # 命令行显式使用 auto 时随机生成端口
-        [[ $is_use_port == 'auto' ]] && is_use_port_auto=1
         for v in is_use_port is_use_uuid is_use_host is_use_path is_use_pass is_use_method is_use_door_addr is_use_door_port; do
             [[ ${!v} == 'auto' ]] && unset $v
         done
@@ -1278,6 +980,11 @@ add() {
         [[ $is_use_socks_pass ]] && is_socks_pass=$is_use_socks_pass
     fi
 
+    if [[ ! $sb_prepared && ( ! $is_change || $is_set_new_protocol ) ]]; then
+        sb_setup || exit 1
+    elif [[ $is_change && $is_use_servername ]]; then
+        sb_sni || exit 1
+    fi
     # anytls with domain (ACME TLS)
     if [[ $is_anytls_domain && ! $is_change && ! $is_gen ]]; then
         get_ip
@@ -1287,43 +994,19 @@ add() {
     fi
 
     if [[ $is_use_tls ]]; then
-        if [[ ! $is_preflight_done ]]; then
-            if [[ ! $is_no_auto_tls && ! $is_gen && ! $is_dont_test_host && ! $is_change ]]; then
-                # 新配置: 依次询问 Caddy 对外 HTTPS 端口、本地回源端口 (80 被占时再问 Caddy HTTP 端口)
-                ask_tls_ports
-            elif [[ ! $is_no_auto_tls && ! $is_caddy && ! $is_gen && ! $is_dont_test_host ]]; then
-                # 更改配置时沿用原逻辑: 端口 (80 或 443) 已被占用则随机选择 Caddy 的非标准端口
-                [[ $(is_test port_used 80) || $(is_test port_used 443) ]] && {
-                    get_port
-                    is_http_port=$tmp_port
-                    get_port
-                    is_https_port=$tmp_port
-                    warn "端口 (80 或 443) 已经被占用, 你也可以考虑使用 no-auto-tls"
-                    msg "\n Caddy 将使用非标准端口实现自动配置 TLS, HTTP:$is_http_port HTTPS:$is_https_port\n"
-                    msg "请确定是否继续???"
-                    pause
-                }
-                is_install_caddy=1
-            fi
+        if [[ ! $is_no_auto_tls && ! $is_caddy && ! $is_gen && ! $is_dont_test_host ]]; then
+            is_install_caddy=1
         fi
         # set host
         [[ ! $host ]] && ask string host "请输入域名:"
         # test host dns
         get host-test
-        # 端口选择: 手动输入或随机生成 (命令行显式使用 auto 时不询问)
-        [[ ! $port && ! $is_gen && ! $is_use_port_auto ]] && ask_port "请输入本配置监听端口 (1-65535, 输入 r/auto 随机生成): " port "$is_http_port" "$is_https_port"
     else
-        # 端口选择: 手动输入或随机生成 (命令行显式使用 auto 时不询问)
-        [[ ! $port && ! $is_use_port_auto ]] && {
-            if [[ $is_caddy || $is_install_caddy ]]; then
-                ask_port "请输入端口 (1-65535, 输入 r/auto 随机生成): " port "$is_http_port" "$is_https_port"
-            else
-                ask_port "请输入端口 (1-65535, 输入 r/auto 随机生成): " port
-            fi
-        }
-
         # for main menu start, dont auto create args
         if [[ $is_main_start ]]; then
+
+            # set port
+            [[ ! $port ]] && ask string port "请输入端口:"
 
             case ${is_new_protocol,,} in
             socks)
@@ -1379,11 +1062,6 @@ add() {
     # install caddy
     if [[ $is_install_caddy ]]; then
         get install-caddy
-    fi
-
-    # Reality 协议: 运行 Reality-SNI-Check 测试全部分类, 由用户手动选择 SNI
-    if [[ ${is_new_protocol^^} == *REALITY* && ! $is_gen && ! $is_servername ]]; then
-        ask_reality_sni
     fi
 
     # create json
@@ -1572,7 +1250,7 @@ get() {
             ;;
         *reality*)
             net=reality
-            [[ ! $is_servername ]] && is_servername=$is_random_servername
+            [[ $is_servername ]] || { echo "缺少已选择的 SNI" >&2; exit 1; }
             [[ ! $is_private_key ]] && get_pbk
             is_json_add="tls:{enabled:true,server_name:\"$is_servername\",reality:{enabled:true,handshake:{server:\"$is_servername\",server_port:443},private_key:\"$is_private_key\",short_id:[\"\"]}}"
             [[ $is_lower =~ "http" ]] && {
@@ -1636,9 +1314,7 @@ get() {
         _green "安装 Caddy 成功.\n"
         ;;
     reinstall)
-        is_install_sh=$(cat $is_sh_dir/install.sh)
-        uninstall
-        bash <<<$is_install_sh
+        err '请先备份配置，再手动卸载并运行定制安装包。'
         ;;
     test-run)
         if [[ $is_systemd ]]; then
@@ -1841,9 +1517,9 @@ url_qr() {
             msg "\n------------- $is_config_name & QR code 二维码 -------------"
             msg
             if [[ $(type -P qrencode) ]]; then
-                qrencode -t ANSI "${is_url}"
+                printf '%s' "$is_url" | qrencode -t ANSI || err '本地生成二维码失败。'
             else
-                msg "请安装 qrencode: $(_green "$cmd update -y; $cmd install qrencode -y")"
+                err '请先安装 qrencode（Alpine: apk add libqrencode-tools），然后重试 sb qr。'
             fi
             msg
             footer_msg
@@ -1867,11 +1543,11 @@ update() {
         is_update_repo=$is_core_repo
         ;;
     2 | sh)
-        msg "\n$(_yellow '当前脚本为修改版, 已禁用在线更新脚本, 以免被原版覆盖.')"
-        msg "如需更新脚本文件, 请手动执行以下命令 (不会改动现有配置):"
-        msg "  $(_green "wget --no-check-certificate -qO /tmp/sh.tar.gz https://github.com/${is_sh_repo}/archive/refs/heads/main.tar.gz && tar zxf /tmp/sh.tar.gz --strip-components 1 -C $is_sh_dir && rm -f /tmp/sh.tar.gz")"
-        msg ""
-        exit
+        err "请从定制版仓库更新，防止被原版覆盖。"; return 1
+        is_update_name=sh
+        is_show_name="$is_core_name 脚本"
+        is_run_ver=$is_sh_ver
+        is_update_repo=$is_sh_repo
         ;;
     3 | caddy)
         [[ ! $is_caddy ]] && err "不支持更新 Caddy."
@@ -2086,7 +1762,8 @@ main() {
         is_update_ver=$3
         [[ ! $is_update_name ]] && is_update_name=core
         [[ $1 == 'U' || $1 == 'update.sh' ]] && {
-            is_update_name=sh
+            err "请从定制版仓库更新，防止被原版覆盖。"; return 1
+        is_update_name=sh
             is_update_ver=
         }
         update $is_update_name $is_update_ver

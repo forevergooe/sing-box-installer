@@ -1,6 +1,6 @@
 #!/bin/bash
 
 args=$@
-is_sh_ver=v1.20-mod
+is_sh_ver=v1.20-V6
 
 . /etc/sing-box/sh/src/init.sh
