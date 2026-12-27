@@ -19,7 +19,7 @@ sb_random_port() {
 sb_port() {
     local p
     while :; do
-        printf '%s（1–65535，回车/r 随机，Q 退出脚本）：' "$1" >&2
+        printf '%s（1–65535，回车/R 随机，Q 退出）：' "$1" >&2
         IFS= read -r p || return 1
         case ${p,,} in
             q) sb_quit ;;
@@ -208,7 +208,6 @@ sb_valid_host() {
 [[ ${#h} -le 253 && $h =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$ ]]
 }
 sb_pick_big_sni() {
-    # Original 233boy SNI pool, chosen manually by the user.
     local -a servername_list=(
         www.amazon.com
         www.ebay.com
@@ -217,22 +216,36 @@ sb_pick_big_sni() {
         dash.cloudflare.com
         aws.amazon.com
     )
-    local n item i=0
-    echo '【大厂指定SNI】' >&2
-    for item in "${servername_list[@]}"; do
-        ((++i))
-        printf '  %d) %s\n' "$i" "$item" >&2
+    local n i=0 h
+    printf '\n【大厂指定SNI · 内置域名】\n\n' >&2
+    for h in "${servername_list[@]}"; do
+        printf '  %d) %s\n' "$((++i))" "$h" >&2
     done
+    printf '%s\n' '  0) 返回上一级' '  Q) 退出脚本' >&2
     while :; do
-        printf '请选择大厂 SNI（1-%d，Q 退出脚本）：' "${#servername_list[@]}" >&2
+        printf '请选择域名（1–6，无默认项）：' >&2
         IFS= read -r n || return 1
-        [[ ${n,,} == q ]] && sb_quit
-        if [[ $n =~ ^[1-9][0-9]*$ ]] && (( n <= ${#servername_list[@]} )); then
-            is_servername=${servername_list[n-1]}
-            echo "已选择：$is_servername" >&2
-            return 0
-        fi
-        echo "请输入 1-${#servername_list[@]} 或 Q。" >&2
+        case ${n,,} in
+            q) sb_quit ;;
+            0) return 3 ;;
+            [1-6]) is_servername=${servername_list[n-1]}; echo "已选择：$is_servername" >&2; return 0 ;;
+            *) echo '请输入 1–6、0 或 Q。' >&2 ;;
+        esac
+    done
+}
+sb_sni_select() {
+    local n rc
+    while :; do
+        printf '%s\n' '【请选择 SNI 方式】' '  1) Reality-SNI-Check' '  2) 大厂指定SNI' '  Q) 退出脚本' >&2
+        printf '请选择（回车默认 1）：' >&2
+        IFS= read -r n || return 1
+        case ${n,,} in
+            q) sb_quit ;;
+            ''|1) sb_sni; return $? ;;
+            2) sb_pick_big_sni && return 0
+               rc=$?; (( rc == 3 )) || return 1 ;;
+            *) echo '请输入 1、2 或 Q。' >&2 ;;
+        esac
     done
 }
 sb_choose() {
@@ -258,7 +271,8 @@ sb_choose() {
     if (( !full && !${#backup[@]} )); then
         noresult=1
         echo '【SNI 检测无可选结果】' >&2
-        printf '%s\n' '  回车/r）大厂指定SNI（手动选择）' '  M）手动输入SNI' '  Q）退出脚本' >&2
+        echo >&2
+        printf '%s\n' '  R）大厂指定SNI' '  M）手动输入SNI' '  Q）退出脚本' >&2
     else
         echo '【全合规推荐】' >&2
         (( full )) || echo '  仅有次优候选，请明确选择并确认。' >&2
@@ -270,13 +284,13 @@ sb_choose() {
         printf '  %d) %-32s %s  %s\n' "$i" "$h" "$t" "$badge" >&2
     done
     if (( i )); then
-        printf '%s\n' '  r) 大厂指定SNI（手动选择）' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 退出脚本' >&2
+        printf '%s\n' '  R) 大厂指定SNI' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 退出脚本' >&2
     fi
     while :; do
         if (( full )); then
             printf '请选择 SNI（回车默认选择 1）：' >&2
         elif (( noresult )); then
-            printf '请选择（回车/r、M、Q）：' >&2
+            printf '\n请选择（回车/R 使用大厂指定SNI）：' >&2
         else
             printf '请选择 SNI（无默认项）：' >&2
         fi
@@ -286,7 +300,7 @@ sb_choose() {
             case ${n,,} in
                 ''|r) n=r ;;
                 m|q) : ;;
-                *) echo '请直接回车或输入 r、M、Q。' >&2; continue ;;
+                *) echo '请直接回车或输入 R、M、Q。' >&2; continue ;;
             esac
         fi
         choice=0
@@ -294,7 +308,10 @@ sb_choose() {
             q) sb_quit ;;
             t) sb_categories=''; return 2 ;;
             c) sb_pick_categories || return 1; return 2 ;;
-            r) sb_pick_big_sni || return 1; return 0 ;;
+            r) sb_pick_big_sni && return 0
+               local rc=$?
+               if (( rc == 3 )); then return 3; fi
+               return 1 ;;
             m) while :; do
                    printf '请输入域名（仅检查格式，回车返回，Q 退出脚本）：' >&2
                    IFS= read -r h || return 1
@@ -305,15 +322,15 @@ sb_choose() {
                        echo "已选择：$is_servername" >&2
                        return 0
                    fi
-                   echo '域名格式错误，请重新选择。' >&2
+                   echo '域名格式错误，请重新输入。' >&2
                done
                continue ;;
             [1-6]) (( n <= i )) || continue; choice=$n ;;
-            *) echo '请输入有效序号、r 或菜单字母。' >&2; continue ;;
+            *) echo '请输入有效序号、R 或菜单字母。' >&2; continue ;;
         esac
         if (( choice )); then
             if (( choice > full )); then
-                printf '次优候选 %s 未完全合规，仍要使用？[y/N，Q 退出脚本]：' "${names[choice-1]}" >&2
+                printf '次优候选 %s 未完全合规，仍要使用？[Y/N，Q 退出脚本]：' "${names[choice-1]}" >&2
                 IFS= read -r confirm || return 1
                 [[ ${confirm,,} == q ]] && sb_quit
                 [[ ${confirm,,} == y || ${confirm,,} == yes ]] || continue
@@ -345,25 +362,14 @@ sb_sni() {
     local report sb_categories='' sb_allowed='' header rc
     while :; do
         echo "正在检测：${sb_categories:-全部分类}…" >&2
-        report=$(sb_check "$sb_categories") || { echo '检测失败，已丢弃本轮结果。大厂指定SNI 未通过本轮验证。' >&2; report=; }
+        report=$(sb_check "$sb_categories") || { echo '检测失败，未采用本轮结果。' >&2; report=; }
         header=${report%%$'\n'*}
         if [[ $header == SB_KEYS:* ]]; then sb_allowed=${header#SB_KEYS:}; fi
-        sb_choose "$report" && return 0
-        rc=$?; (( rc == 2 )) || return 1
-    done
-}
-sb_sni_select() {
-    local n
-    printf '%s\n' '请选择 SNI:' '  1) Reality-SNI-Check（检测并推荐）' '  2) 大厂指定SNI（手动选择）' '  Q) 退出脚本' >&2
-    while :; do
-        printf '请选择（1/2，Q 退出脚本）：' >&2
-        IFS= read -r n || return 1
-        case ${n,,} in
-            q) sb_quit ;;
-            1) sb_sni || return 1; return 0 ;;
-            2) sb_pick_big_sni || return 1; return 0 ;;
-            *) echo '请输入 1、2 或 Q。' >&2 ;;
-        esac
+        while :; do
+            sb_choose "$report" && return 0
+            rc=$?
+            case $rc in 3) continue ;; 2) break ;; *) return 1 ;; esac
+        done
     done
 }
 sb_setup() {

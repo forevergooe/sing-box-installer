@@ -781,7 +781,7 @@ manage() {
 add() {
     local sb_auto_port=
     # __SB_AUTO__ 仅作内部占位符（表示该参数未指定），不是用户选项；
-    # 用户侧随机端口只接受 r（或交互提示中的回车/r）。
+    # 用户侧随机端口只接受 R（兼容小写 r，或交互提示中的回车/R）。
     case ${2,,} in
         r)
             if [[ ${1,,} != *-tls && ! $is_change ]]; then
@@ -835,7 +835,7 @@ add() {
                 [[ $(grep -E -i "^$is_lower$" <<<$v) ]] && is_new_protocol=$v && break
             done
 
-            [[ ! $is_new_protocol ]] && err "无法识别 ($1), 请使用: $is_core add [protocol] [args... | r]"
+            [[ ! $is_new_protocol ]] && err "无法识别 ($1), 请使用: $is_core add [protocol] [args... | R]"
             ;;
         esac
     fi

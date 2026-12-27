@@ -531,7 +531,7 @@ main() {
     sb_script_dir=$sb_stage/src
     sb_preflight=1
     . "$sb_stage/src/init.sh" || exit 1
-    unset sb_preflight is_use_port is_new_protocol is_no_auto_tls port is_servername is_https_port is_http_port
+    unset sb_preflight is_use_port is_new_protocol is_no_auto_tls port is_servername
     if [[ ! $sb_headless ]]; then
         ask set_protocol
         sb_setup || exit 1
