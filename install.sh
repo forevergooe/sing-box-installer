@@ -302,8 +302,8 @@ pass_args() {
 exit_and_del_tmpdir() {
     rm -rf $tmpdir
     [[ ! $1 ]] && {
-        msg err "哦豁.."
-        msg err "安装过程出现错误..."
+        echo -e "\n$is_err 哦豁.."
+        echo -e "$is_err 安装过程出现错误..."
         echo -e "反馈问题) https://github.com/${is_sh_repo}/issues"
         echo
         exit 1
@@ -334,6 +334,7 @@ main() {
     [[ $proxy ]] && msg warn "使用代理: ${yellow}$proxy${none}"
     # create tmpdir
     mkdir -p $tmpdir
+    trap 'rm -rf -- "$tmpdir"' EXIT
     # if is_core_file, copy file
     [[ $is_core_file ]] && {
         cp -f $is_core_file $is_core_ok
@@ -438,8 +439,32 @@ main() {
     # create log dir
     mkdir -p $is_log_dir
 
+    # 兼容已有 Caddy (例如卸载 sing-box 时保留了 Caddy): 读取其端口供安装前预检使用
+    is_http_port=80
+    is_https_port=443
+    is_caddy_bin=/usr/local/bin/caddy
+    is_caddy_dir=/etc/caddy
+    is_caddyfile=$is_caddy_dir/Caddyfile
+    is_caddy_conf=$is_caddy_dir/$author
+    if [[ -f $is_caddy_bin && -d $is_caddy_dir ]]; then
+        if [[ $is_systemd && $(systemctl list-units --full -all 2>/dev/null | grep caddy.service) ]] || [[ $is_openrc && -f /etc/init.d/caddy ]]; then
+            is_caddy=1
+            is_tmp_http_port=$(grep -E '^ {2,}http_port|^http_port' $is_caddyfile 2>/dev/null | grep -E -o [0-9]+)
+            is_tmp_https_port=$(grep -E '^ {2,}https_port|^https_port' $is_caddyfile 2>/dev/null | grep -E -o [0-9]+)
+            [[ $is_tmp_http_port ]] && is_http_port=$is_tmp_http_port
+            [[ $is_tmp_https_port ]] && is_https_port=$is_tmp_https_port
+        fi
+    fi
+
+    # 安装服务前完成协议选择、端口设置与 Reality SNI 选择 (非交互环境跳过, 只写入基础配置)
+    if [[ -t 0 ]]; then
+        is_core_ver=$($is_core_bin version | head -n1 | cut -d " " -f3)
+        load core.sh
+        preflight
+    fi
+
     # show a tips msg
-    msg ok "生成配置文件..."
+    _green "生成配置文件..."
 
     # create service
     load systemd.sh
@@ -449,12 +474,12 @@ main() {
     # create condf dir
     mkdir -p $is_conf_dir
 
-    load core.sh
     # 不再自动生成 Hy2 配置: 由用户手动选择配置类型并设置端口
     is_main_start=1
     if [[ -t 0 ]]; then
         add
     else
+        load core.sh
         # 非交互环境: 只写入基础 config.json, 不自动创建任何代理配置
         create config.json
         warn "脚本已安装完成, 但当前标准输入不是交互终端, 无法手动选择配置类型与端口."
@@ -462,6 +487,12 @@ main() {
     fi
     # wait for background tasks (e.g., OpenRC service start)
     wait
+    # 安装结束后进行配置检查
+    if ! $is_core_bin check -c $is_config_json -C $is_conf_dir; then
+        echo -e "\n$is_err 配置检查失败, 请根据上面的错误信息修复配置后重试."
+        exit_and_del_tmpdir
+    fi
+    _green "配置检查通过."
     # remove tmp dir and exit.
     exit_and_del_tmpdir ok
 }
