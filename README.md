@@ -2,30 +2,25 @@
 
 Linux 上的 sing-box 安装与管理脚本，基于 [233boy/sing-box](https://github.com/233boy/sing-box) 修改。首次安装自选协议和端口，不默认创建 Hysteria2 节点。
 
-## 安装
+## 一键安装
 
-在 **64 位 Linux（x86_64 或 ARM64）** 上以 root 打开 Bash 终端。需要 systemd 或 OpenRC，以及 curl 或 wget。
+在 **64 位 Linux（x86_64 或 ARM64）** 上以 root 打开 Bash 终端。需要 systemd 或 OpenRC，以及 wget。
 
 > **安装前**：不支持覆盖安装。已有配置请先备份 `/etc/sing-box` 和相关 Caddy 配置，再卸载旧版。安装器内部部分下载会跳过 HTTPS 证书验证，且会以 root 权限运行下载的代码，请先审查 [安装脚本](install.sh) 和来源。
 
 ```bash
-(
-  f=$(mktemp) || exit 1
-  trap 'rm -f -- "$f"' EXIT
-  echo '正在下载 sing-box 安装入口…'
-  url=https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh
-  if command -v curl >/dev/null; then
-    curl -fSL --connect-timeout 10 --max-time 60 --retry 1 -o "$f" "$url" || exit 1
-  else
-    wget -T 15 -t 2 -O "$f" "$url" || exit 1
-  fi
-  [ -s "$f" ] || { echo '安装入口为空，已停止。' >&2; exit 1; }
-  bash -n "$f" && bash "$f"
-)
+bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh)
 ```
 
-- **无人值守**：将最后的 `bash "$f"` 改为 `bash "$f" --non-interactive`。只安装程序、服务和基础配置，之后运行 `sb add` 创建节点。
-- **没有启动提示**：先查看下载报错。不要用静默下载或管道传递菜单输入；标准输入不是终端时会自动进入无人值守模式。
+### 无人值守安装
+
+只安装程序、服务和基础配置，不创建节点。之后运行 `sb add` 添加节点。
+
+```bash
+bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh) --non-interactive
+```
+
+安装后运行 `sb` 打开管理菜单。若没有启动提示，请检查 wget 的下载报错。
 
 ## 选择配置
 
