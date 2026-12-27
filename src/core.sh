@@ -1328,7 +1328,10 @@ add() {
             case ${is_new_protocol,,} in
             socks)
                 # set user
-                [[ ! $is_socks_user ]] && ask string is_socks_user "请设置用户名:"
+                if [[ ! $is_socks_user ]]; then
+                    is_default_arg=singbox
+                    ask string is_socks_user "请设置用户名（回车默认 singbox）:"
+                fi
                 # set password
                 [[ ! $is_socks_pass ]] && ask string is_socks_pass "请设置密码:"
                 ;;

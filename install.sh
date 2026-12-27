@@ -456,6 +456,17 @@ main() {
         fi
     fi
 
+    # 首次安装依赖: 本地生成二维码所需的 qrencode (Alpine 包名为 libqrencode-tools)
+    # 安装失败只警告, 不中断安装; 已有 qrencode 时跳过
+    if ! type -P qrencode >/dev/null; then
+        if [[ $cmd =~ apk ]]; then
+            apk add libqrencode-tools >/dev/null 2>&1
+        else
+            install_pkg qrencode
+        fi
+        type -P qrencode >/dev/null || warn "未安装 qrencode, 使用二维码功能前请手动安装."
+    fi
+
     # 安装服务前完成协议选择、端口设置与 Reality SNI 选择 (非交互环境跳过, 只写入基础配置)
     if [[ -t 0 ]]; then
         is_core_ver=$($is_core_bin version | head -n1 | cut -d " " -f3)
