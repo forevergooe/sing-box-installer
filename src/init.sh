@@ -50,8 +50,9 @@ warn() {
 }
 
 # load bash script.
+# sb_script_dir 仅在首次安装的交互预检阶段指向临时目录。
 load() {
-    . $is_sh_dir/src/$1
+    . "${sb_script_dir:-$is_sh_dir/src}/$1"
 }
 
 # wget add --no-check-certificate
@@ -135,7 +136,7 @@ if [[ -f $is_caddy_bin && -d $is_caddy_dir && $is_caddy_service ]]; then
 fi
 
 if [[ $sb_preflight ]]; then
-    . "$is_sh_dir/src/interactive.sh" && . "$is_sh_dir/src/core.sh"
+    . "${sb_script_dir:-$is_sh_dir/src}/interactive.sh" && . "${sb_script_dir:-$is_sh_dir/src}/core.sh"
     return $?
 fi
 load interactive.sh || exit 1

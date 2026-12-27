@@ -90,18 +90,105 @@ tmp_var_lists=(
 tmpdir=$(mktemp -d) || exit 1
 sb_install_tmp=$tmpdir
 sb_started=
+sb_complete=
+sb_service_installed=
+sb_bashrc_created=
+sb_created_paths=()
+sb_created_aliases=()
+sb_service_file=
+sb_enable_link=
+sb_caddy_created=
+sb_caddy_service_file=
+# 仅记录本次安装新建的路径，回滚时只清理这些内容，不碰安装前已有的文件。
+sb_track_path() {
+    [[ -e $1 || -L $1 ]] || sb_created_paths+=("$1")
+}
+sb_prepare_dir() {
+    local target=$1 p=$1 d missing=()
+    while [[ ! -e $p && ! -L $p ]]; do
+        missing=("$p" "${missing[@]}")
+        p=$(dirname "$p")
+    done
+    for d in "${missing[@]}"; do
+        sb_created_paths+=("$d")
+    done
+    mkdir -p "$target"
+}
+sb_rollback() {
+    local rc=$1 i p tmpf
+    local -a exclude=()
+    if [[ $sb_caddy_created && ( -e $is_caddy_bin || -d $is_caddy_dir || ( $sb_caddy_service_file && -e $sb_caddy_service_file ) ) ]]; then
+        if [[ $is_systemd ]]; then
+            systemctl stop caddy &>/dev/null
+            systemctl disable caddy &>/dev/null
+        elif [[ $is_openrc ]]; then
+            rc-service caddy stop &>/dev/null
+            rc-update del caddy default &>/dev/null
+        fi
+    fi
+    if [[ $sb_service_installed ]]; then
+        if [[ $is_systemd ]]; then
+            systemctl stop "$is_core" &>/dev/null
+            systemctl disable "$is_core" &>/dev/null
+        elif [[ $is_openrc ]]; then
+            rc-service "$is_core" stop &>/dev/null
+            rc-update del "$is_core" default &>/dev/null
+        fi
+    fi
+    if (( ${#sb_created_aliases[@]} )) && [[ -f /root/.bashrc ]]; then
+        tmpf=$(mktemp "${TMPDIR:-/tmp}/sb-bashrc.XXXXXX") || tmpf=
+        if [[ $tmpf ]]; then
+            for p in "${sb_created_aliases[@]}"; do
+                exclude+=(-e "$p")
+            done
+            grep -vxF "${exclude[@]}" /root/.bashrc >"$tmpf" || true
+            cat "$tmpf" >/root/.bashrc
+            rm -f "$tmpf"
+        fi
+        [[ $sb_bashrc_created && ! -s /root/.bashrc ]] && rm -f /root/.bashrc
+    fi
+    # 由深到浅移除本次创建的路径。
+    for ((i=${#sb_created_paths[@]}-1; i>=0; i--)); do
+        p=${sb_created_paths[i]}
+        [[ -n $p ]] && rm -rf -- "$p" 2>/dev/null
+    done
+    if [[ $sb_service_installed && $is_systemd ]]; then
+        systemctl daemon-reload &>/dev/null
+    fi
+    echo >&2
+    if [[ $rc == 0 ]]; then
+        echo '已取消安装，已清理本次安装写入的文件；之前已安装的依赖包不会卸载。' >&2
+    else
+        echo '已清理本次安装写入的文件；之前已安装的依赖包不会卸载。' >&2
+    fi
+}
 sb_finish_install() {
-    local rc=$? f
-    trap - EXIT
+    local rc=$? f leftover= wrote=
+    trap - EXIT INT TERM
     rm -rf -- "$sb_install_tmp"
-    if [[ $sb_started && $rc != 0 ]]; then
-        echo '安装未完成。以下已存在路径可能含旧文件，请核对后再重试，不会自动删除：' >&2
+    if (( ${#sb_created_paths[@]} + ${#sb_created_aliases[@]} )) || [[ $sb_service_installed || $sb_bashrc_created ]]; then
+        wrote=1
+    fi
+    if [[ $sb_started && ! $sb_complete ]]; then
+        if [[ $wrote ]]; then
+            sb_rollback "$rc"
+        elif [[ $rc == 0 ]]; then
+            echo >&2
+            echo '安装已取消，未写入系统文件。' >&2
+        else
+            echo >&2
+            echo '安装未完成，未写入系统文件。' >&2
+        fi
+    fi
+    if [[ $sb_started && ! $sb_complete && $rc != 0 && $wrote ]]; then
+        echo '安装未完成。以下路径可能含安装前已有的文件，请核对后再重试：' >&2
         for f in "$is_core_dir" "$is_sh_dir" "$is_core_bin" "$is_config_json" "$is_conf_dir" "$is_sh_bin" "${is_sh_bin/$is_core/sb}" "$is_log_dir" /lib/systemd/system/sing-box.service /etc/init.d/sing-box; do
-            if [[ -e $f || -L $f ]]; then printf '  %s\n' "$f" >&2; fi
+            if [[ -e $f || -L $f ]]; then printf '  %s\n' "$f" >&2; leftover=1; fi
         done
         if [[ -f /root/.bashrc ]] && grep -Eq '^alias (sb|sing-box)=/usr/local/bin/sing-box$' /root/.bashrc; then
-            echo '  /root/.bashrc 中存在 sing-box 别名' >&2
+            echo '  /root/.bashrc 中存在 sing-box 别名' >&2; leftover=1
         fi
+        [[ $leftover ]] || echo '未发现残留的系统文件。' >&2
     fi
     exit "$rc"
 }
@@ -422,11 +509,46 @@ main() {
         exit_and_del_tmpdir
     }
 
-    # The checker needs jq before the configuration wizard starts.
+    # The checker needs jq during preflight. Use a private copy in the temp dir
+    # first so that a cancelled preflight never writes to system paths.
     if [[ $jq_not_found ]]; then
+        sb_tmp_bin=$tmpdir/preflight-bin
+        mkdir -p "$sb_tmp_bin" || exit 1
+        cp -f "$is_jq_ok" "$sb_tmp_bin/jq" && chmod +x "$sb_tmp_bin/jq" || exit 1
+        export PATH="$sb_tmp_bin:$PATH"
+    fi
+
+    # 先在临时目录加载脚本并完成交互预检（协议/端口/SNI），此时尚未写入系统文件。
+    sb_stage=$tmpdir/shstage
+    mkdir -p "$sb_stage/src" || exit 1
+    if [[ $local_install ]]; then
+        cp -rf "$PWD/src/." "$sb_stage/src/" || exit 1
+        cp -f "$PWD/install.sh" "$PWD/$is_core.sh" "$PWD/LICENSE" "$sb_stage/" || exit 1
+    else
+        tar zxf "$is_sh_ok" --strip-components 1 -C "$sb_stage" || exit 1
+    fi
+    sb_sni_cache_dir=$tmpdir/sni-cache
+    sb_script_dir=$sb_stage/src
+    sb_preflight=1
+    . "$sb_stage/src/init.sh" || exit 1
+    unset sb_preflight is_use_port is_new_protocol is_no_auto_tls port is_servername is_https_port is_http_port
+    if [[ ! $sb_headless ]]; then
+        ask set_protocol
+        sb_setup || exit 1
+        sb_prepared=1
+    fi
+    unset sb_script_dir sb_sni_cache_dir
+
+    # 预检通过后才把临时目录中的 jq 安装到系统路径。
+    if [[ $jq_not_found ]]; then
+        sb_track_path /usr/bin/jq
         mv -f "$is_jq_ok" /usr/bin/jq && chmod +x /usr/bin/jq || exit 1
         unset jq_not_found
+        rm -rf -- "$sb_tmp_bin"
+        export PATH=${PATH#"$sb_tmp_bin:"}
     fi
+
+    # qrencode 为可选组件，放在预检之后安装。
     if ! type -P qrencode >/dev/null; then
         if [[ $cmd =~ apk ]]; then
             apk add libqrencode-tools >/dev/null 2>&1
@@ -437,17 +559,13 @@ main() {
     fi
 
     # create sh dir...
-    mkdir -p $is_sh_dir || exit 1
+    sb_prepare_dir "$is_sh_dir" || exit 1
 
     # copy sh file or unzip sh zip file.
-    if [[ $local_install ]]; then
-        cp -rf "$PWD/src" "$PWD/install.sh" "$PWD/$is_core.sh" "$PWD/LICENSE" "$is_sh_dir/" || exit 1
-    else
-        tar zxf $is_sh_ok --strip-components 1 -C $is_sh_dir || exit 1
-    fi
+    cp -rf "$sb_stage"/. "$is_sh_dir/" || exit 1
 
     # create core bin dir
-    mkdir -p $is_core_dir/bin || exit 1
+    sb_prepare_dir "$is_core_dir/bin" || exit 1
     # copy core file or unzip core zip file
     if [[ $is_core_file ]]; then
         cp -rf $tmpdir/testzip/* $is_core_dir/bin || exit 1
@@ -456,29 +574,27 @@ main() {
     fi
 
     # add alias
+    if [[ ! -e /root/.bashrc && ! -L /root/.bashrc ]]; then
+        sb_bashrc_created=1
+    fi
     for alias_name in sb "$is_core"; do
-        grep -Fxq "alias $alias_name=$is_sh_bin" /root/.bashrc 2>/dev/null || echo "alias $alias_name=$is_sh_bin" >>/root/.bashrc || exit 1
+        grep -Fxq "alias $alias_name=$is_sh_bin" /root/.bashrc 2>/dev/null || {
+            sb_created_aliases+=("alias $alias_name=$is_sh_bin")
+            echo "alias $alias_name=$is_sh_bin" >>/root/.bashrc || exit 1
+        }
     done
 
     # core command
+    sb_track_path "$is_sh_bin"
     ln -sf $is_sh_dir/$is_core.sh $is_sh_bin
+    sb_track_path "${is_sh_bin/$is_core/sb}"
     ln -sf $is_sh_dir/$is_core.sh ${is_sh_bin/$is_core/sb}
 
     # chmod
     chmod +x $is_core_bin $is_sh_bin ${is_sh_bin/$is_core/sb} || exit 1
 
     # create log dir
-    mkdir -p $is_log_dir
-
-    # Complete interactive choices before writing the service or config.
-    sb_preflight=1
-    . "$is_sh_dir/src/init.sh" || exit 1
-    unset sb_preflight is_use_port is_new_protocol is_no_auto_tls port is_servername
-    if [[ ! $sb_headless ]]; then
-        ask set_protocol
-        sb_setup || exit 1
-        sb_prepared=1
-    fi
+    sb_prepare_dir "$is_log_dir" || exit 1
 
     # show a tips msg
     msg ok "生成配置文件..."
@@ -486,10 +602,35 @@ main() {
     # create service
     load systemd.sh
     is_new_install=1
+    if [[ $is_systemd ]]; then
+        sb_service_file=/lib/systemd/system/$is_core.service
+        sb_enable_link=/etc/systemd/system/multi-user.target.wants/$is_core.service
+    elif [[ $is_openrc ]]; then
+        sb_service_file=/etc/init.d/$is_core
+    fi
+    [[ $sb_service_file ]] && sb_track_path "$sb_service_file"
+    [[ $sb_enable_link ]] && sb_track_path "$sb_enable_link"
+    sb_service_installed=1
     install_service $is_core &>/dev/null
 
     # create condf dir
-    mkdir -p $is_conf_dir || exit 1
+    sb_prepare_dir "$is_conf_dir" || exit 1
+
+    # 以下内容可能在生成配置或安装 Caddy 时由本次安装新建，失败或中断时一并回滚。
+    sb_track_path "$is_config_json"
+    if [[ ! -e $is_caddy_bin && ! -d $is_caddy_dir ]]; then
+        sb_caddy_created=1
+        sb_track_path "$is_caddy_bin"
+        sb_track_path "$is_caddy_dir"
+        if [[ $is_systemd ]]; then
+            sb_caddy_service_file=/lib/systemd/system/caddy.service
+            sb_track_path "$sb_caddy_service_file"
+            sb_track_path /etc/systemd/system/multi-user.target.wants/caddy.service
+        elif [[ $is_openrc ]]; then
+            sb_caddy_service_file=/etc/init.d/caddy
+            sb_track_path "$sb_caddy_service_file"
+        fi
+    fi
 
     is_core_ver=$("$is_core_bin" version | head -n1 | cut -d ' ' -f3)
     if [[ $sb_headless ]]; then
@@ -505,6 +646,7 @@ main() {
     wait
     # 安装结束后进行配置检查
     "$is_core_bin" check -c "$is_config_json" -C "$is_conf_dir" || exit 1
+    sb_complete=1
     # remove tmp dir and exit.
     exit_and_del_tmpdir ok
 }

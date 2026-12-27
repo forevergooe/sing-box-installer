@@ -111,7 +111,7 @@ sb_lock() {
     return 0
 }
 sb_cache_cmd() (
-    local cache="$is_core_dir/cache/reality-sni" old='' sum='' previous='' prevsum='' f answer
+    local cache="${sb_sni_cache_dir:-$is_core_dir/cache/reality-sni}" old='' sum='' previous='' prevsum='' f answer
     [[ -d $cache ]] || { echo '暂无 SNI 缓存。'; return 0; }
     sb_lock || exit 1
     case $1 in
@@ -130,7 +130,7 @@ sb_cache_cmd() (
     esac
 )
 sb_fetch_checker() (
-    local cache="$is_core_dir/cache/reality-sni" file=Reality-SNI-Check.sh
+    local cache="${sb_sni_cache_dir:-$is_core_dir/cache/reality-sni}" file=Reality-SNI-Check.sh
     local old='' sum='' previous='' prevsum='' latest='' digest tmp ref tag=提交
     local repo=chnnic/Reality-SNI-Check
     local -a fetch=(curl -fsSLk --connect-timeout 8 --max-time 25 --retry 1)

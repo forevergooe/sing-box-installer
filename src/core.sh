@@ -220,6 +220,7 @@ ask() {
             done
         }
         is_opt_msg="\n请选择协议:\n"
+        is_opt_input_msg="请选择 [\e[91m1-${#is_tmp_list[@]}\e[0m]（Q 退出脚本）:"
         is_ask_set=is_new_protocol
         ;;
     set_change_list)
@@ -259,6 +260,7 @@ ask() {
         echo -ne $is_opt_input_msg
         IFS= read -r REPLY || exit 1
         [[ $is_ask_set == *port && ${REPLY,,} == q ]] && sb_quit
+        [[ $is_ask_set == is_new_protocol && ${REPLY,,} == q ]] && sb_quit
         [[ ! $REPLY && $is_emtpy_exit ]] && exit
         [[ ! $REPLY && $is_default_arg ]] && export $is_ask_set=$is_default_arg && break
         [[ "$REPLY" == "${is_str}2${is_get}3${is_opt}3" && $is_ask_set == 'is_main_pick' ]] && {
