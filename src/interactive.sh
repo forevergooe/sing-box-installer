@@ -214,7 +214,7 @@ sb_choose() {
         aws.amazon.com
     )
     local line n h t badge started= seen=' ' i=0 full=0 item
-    local empty_ok= choice confirm
+    local noresult=0 choice confirm
     local -a names=() good=() backup=()
     while IFS= read -r line; do
         [[ $line == *'本机最优 SNI 排名'* ]] && { started=1; continue; }
@@ -237,9 +237,9 @@ sb_choose() {
         if (( ${#backup[@]} )); then
             echo '  仅有次优候选，请明确选择并确认。' >&2
         elif [[ $started && $1 == *'没有可推荐的站点'* ]]; then
-            empty_ok=1; echo '  本次无推荐结果，回车使用大厂随机SNI。' >&2
+            noresult=1; echo '  本次无推荐结果，回车使用原版随机 SNI，也可手动输入。' >&2
         else
-            echo '  无可识别排名，请手动选择。' >&2
+            noresult=1; echo '  未获得可用的推荐结果，回车使用原版随机 SNI，也可手动输入。' >&2
         fi
     fi
     for item in "${good[@]}" "${backup[@]}"; do
@@ -248,20 +248,28 @@ sb_choose() {
         names+=("$h"); ((++i))
         printf '  %d) %-32s %s  %s\n' "$i" "$h" "$t" "$badge" >&2
     done
-    echo '  R) 大厂随机SNI' >&2
-    (( i )) && echo '  A) 检测结果随机SNI（含次优）' >&2
-    printf '%s\n' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 取消' >&2
+    if (( noresult )); then
+        printf '%s\n' '  （回车）原版随机SNI' '  M) 手动输入SNI' '  Q) 退出脚本' >&2
+    else
+        echo '  R) 大厂随机SNI' >&2
+        (( i )) && echo '  A) 检测结果随机SNI（含次优）' >&2
+        printf '%s\n' '  M) 手动填写SNI' '  C) 自定义检测分类' '  T) 重新检测全部分类' '  Q) 取消' >&2
+    fi
     while :; do
         if (( full )); then
             printf '请选择 SNI（回车默认选择 1）：' >&2
-        elif [[ $empty_ok ]]; then
-            printf '请选择 SNI（回车默认 R）：' >&2
+        elif (( noresult )); then
+            printf '请选择 SNI（回车使用原版随机SNI，M 手动输入，Q 退出脚本）：' >&2
         else
             printf '请选择 SNI（无默认项）：' >&2
         fi
         IFS= read -r n || return 1
         [[ -z $n && $full -gt 0 ]] && n=1
-        [[ -z $n && $empty_ok ]] && n=r
+        [[ -z $n && $noresult -eq 1 ]] && n=r
+        if (( noresult )) && [[ ${n,,} != q && ${n,,} != r && ${n,,} != auto && ${n,,} != m ]]; then
+            echo '请输入 M、Q，或直接回车使用原版随机SNI。' >&2
+            continue
+        fi
         choice=0
         case ${n,,} in
             q) return 1 ;;
