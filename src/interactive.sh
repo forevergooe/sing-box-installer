@@ -15,7 +15,7 @@ sb_random_port() {
 sb_port() {
     local p
     while :; do
-        printf '%s (1-65535，回车/r/rand/random/auto 随机，q 取消): ' "$1" >&2
+        printf '%s (1-65535，回车/r/rand/random/auto 随机，Q 退出脚本): ' "$1" >&2
         IFS= read -r p || return 1
         case ${p,,} in
             q) return 1 ;;
@@ -27,6 +27,20 @@ sb_port() {
             echo '不能与另一个监听端口相同。' >&2
         elif [[ $p != "$3" ]] && sb_busy "$p"; then
             echo '端口已被占用。' >&2
+        else
+            REPLY=$p; return 0
+        fi
+    done
+}
+# Remote/target port: explicit number only, no occupancy check, Q exits.
+sb_target_port() {
+    local p
+    while :; do
+        printf '%s (1-65535，Q 退出脚本): ' "$1" >&2
+        IFS= read -r p || return 1
+        [[ ${p,,} != q ]] || return 1
+        if [[ ! $p =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
+            echo '端口格式错误。' >&2
         else
             REPLY=$p; return 0
         fi

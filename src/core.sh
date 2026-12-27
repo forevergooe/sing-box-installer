@@ -562,8 +562,8 @@ change() {
         is_new_door_port=$3
         [[ $net != 'direct' ]] && err "($is_config_file) 不支持更改目标端口."
         [[ ! $is_new_door_port ]] && {
-            ask string door_port "请输入新的目标端口:"
-            is_new_door_port=$door_port
+            sb_target_port '请输入新的目标端口' || exit 1
+            is_new_door_port=$REPLY
         }
         add $net auto auto $is_new_door_port
         ;;
@@ -1007,7 +1007,10 @@ add() {
         if [[ $is_main_start ]]; then
 
             # set port
-            [[ ! $port ]] && ask string port "请输入端口:"
+            [[ ! $port ]] && {
+                sb_port '请输入端口' || exit 1
+                port=$REPLY
+            }
 
             case ${is_new_protocol,,} in
             socks)
@@ -1035,7 +1038,10 @@ add() {
         # set remote addr
         [[ ! $door_addr ]] && ask string door_addr "请输入目标地址:"
         # set remote port
-        [[ ! $door_port ]] && ask string door_port "请输入目标端口:"
+        [[ ! $door_port ]] && {
+            sb_target_port '请输入目标端口' || exit 1
+            door_port=$REPLY
+        }
     fi
 
     # Shadowsocks 2022
