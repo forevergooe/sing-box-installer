@@ -346,8 +346,12 @@ create() {
         [[ $is_caddy && $host && ! $is_no_auto_tls ]] && {
             create caddy $net
         }
-        # restart core
-        manage restart &
+        # 首次安装时延迟重启，待配置检查通过后再启动服务。
+        if [[ $sb_install_defer ]]; then
+            sb_install_pending_core=1
+        else
+            manage restart &
+        fi
         ;;
     client)
         is_tls=tls
@@ -367,7 +371,11 @@ create() {
         }
         [[ ! -d $is_caddy_conf ]] && mkdir -p $is_caddy_conf
         caddy_config $2
-        manage restart caddy &
+        if [[ $sb_install_defer ]]; then
+            sb_install_pending_caddy=1
+        else
+            manage restart caddy &
+        fi
         ;;
     config.json)
         is_log='log:{output:"/var/log/'$is_core'/access.log",level:"info","timestamp":true}'
@@ -381,7 +389,11 @@ create() {
         is_outbounds='outbounds:[{tag:"direct",type:"direct"}]'
         is_server_config_json=$(jq "{$is_log,$is_dns,$is_ntp$is_outbounds}" <<<{})
         cat <<<$is_server_config_json >$is_config_json
-        manage restart &
+        if [[ $sb_install_defer ]]; then
+            sb_install_pending_core=1
+        else
+            manage restart &
+        fi
         ;;
     esac
 }
@@ -1488,7 +1500,7 @@ info() {
         is_url="socks://$(echo -n ${is_socks_user}:${is_socks_pass} | base64 -w 0)@${is_addr}:${port}#sing-box-$net-${is_addr}"
         ;;
     esac
-    [[ $is_dont_show_info || $is_gen || $is_dont_auto_exit ]] && return # dont show info
+    [[ $is_dont_show_info || $sb_install_defer || $is_gen || $is_dont_auto_exit ]] && return # dont show info
     msg "-------------- $is_config_name -------------"
     for ((i = 0; i < ${#is_info_show[@]}; i++)); do
         a=${info_list[${is_info_show[$i]}]}

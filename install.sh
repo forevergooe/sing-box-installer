@@ -192,6 +192,119 @@ sb_finish_install() {
     fi
     exit "$rc"
 }
+# 服务注册与运行状态检查（与配置检查相互独立）。
+sb_service_registered() {
+    local name=$1
+    if [[ $is_systemd ]]; then
+        systemctl is-enabled --quiet "$name" 2>/dev/null
+    elif [[ $is_openrc ]]; then
+        rc-update show default 2>/dev/null | grep -qw "$name"
+    else
+        return 1
+    fi
+}
+sb_service_active() {
+    local name=$1 bin=$2
+    if [[ $is_systemd ]]; then
+        systemctl is-active --quiet "$name" 2>/dev/null || return 1
+    elif [[ $is_openrc ]]; then
+        rc-service "$name" status >/dev/null 2>&1 || return 1
+    else
+        return 1
+    fi
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "$bin" >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+sb_service_diag() {
+    local name=$1
+    if [[ $is_systemd ]]; then
+        systemctl status "$name" --no-pager -l 2>&1 | sed -n '1,12p' >&2 || true
+        command -v journalctl >/dev/null 2>&1 && journalctl -u "$name" -n 8 --no-pager >&2 2>/dev/null || true
+    elif [[ $is_openrc ]]; then
+        rc-service "$name" status >&2 2>&1 || true
+        [[ -f $is_log_dir/error.log ]] && tail -n 8 "$is_log_dir/error.log" >&2 || true
+    fi
+}
+sb_wait_service() {
+    local name=$1 bin=$2 i
+    local attempts=${sb_service_check_attempts:-20}
+    local interval=${sb_service_check_interval:-0.5}
+    local settle=${sb_service_check_settle:-1}
+    for ((i = 1; i <= attempts; i++)); do
+        if sb_service_active "$name" "$bin"; then
+            sleep "$settle" 2>/dev/null || true
+            sb_service_active "$name" "$bin" && return 0
+        fi
+        sleep "$interval" 2>/dev/null || true
+    done
+    return 1
+}
+# 将预检阶段已校验的 SNI 检测脚本缓存安全迁移到正式目录。
+sb_cache_verify_file() {
+    local dir=$1 id=$2 sum=$3 f h
+    [[ $id =~ ^[0-9a-f]{40}$ && $sum =~ ^[0-9a-f]{64}$ ]] || return 1
+    f=$dir/$id.sh
+    [[ -f $f && ! -L $f ]] || return 1
+    h=$(sha256sum -- "$f" 2>/dev/null) || return 1
+    [[ ${h%% *} == "$sum" ]] && sb_compatible "$f"
+}
+sb_migrate_sni_cache() (
+    local src=$1 dst=$2 tmp='' done=0 dst_created=0
+    local s_active='' s_hash='' s_prev='' s_prevsum='' d_active='' d_hash='' d_prev='' d_prevsum=''
+    local id='' sum='' h=''
+    sb_migrate_cleanup() {
+        local rc=$?
+        trap - EXIT
+        [[ -n $tmp ]] && rm -f -- "$tmp"
+        if (( dst_created && ! done )); then rm -rf -- "$dst"; fi
+        exit "$rc"
+    }
+    trap sb_migrate_cleanup EXIT
+    [[ -d $src && ! -L $src && -f $src/current && ! -L $src/current ]] || exit 0
+    read -r s_active s_hash s_prev s_prevsum < "$src/current" || exit 1
+    sb_cache_verify_file "$src" "$s_active" "$s_hash" || exit 1
+    if [[ -n $s_prev || -n $s_prevsum ]]; then
+        sb_cache_verify_file "$src" "$s_prev" "$s_prevsum" || { s_prev=''; s_prevsum=''; }
+    fi
+    [[ ! -L $dst ]] || exit 1
+    if [[ -e $dst && ! -d $dst ]]; then exit 1; fi
+    # 正式缓存已有校验有效的当前版本时保留，不覆盖也不降级。
+    if [[ -d $dst && -f $dst/current && ! -L $dst/current ]]; then
+        read -r d_active d_hash d_prev d_prevsum < "$dst/current" || true
+        if sb_cache_verify_file "$dst" "$d_active" "$d_hash"; then
+            done=1
+            exit 0
+        fi
+    fi
+    [[ ! -L ${dst%/*} ]] || exit 1
+    if [[ ! -d $dst ]]; then
+        mkdir -p -- "$dst" || exit 1
+        chmod 700 -- "$dst" 2>/dev/null || true
+        dst_created=1
+    fi
+    for id in "$s_active" "$s_prev"; do
+        [[ -n $id ]] || continue
+        if [[ $id == "$s_active" ]]; then sum=$s_hash; else sum=$s_prevsum; fi
+        if [[ -f $dst/$id.sh && ! -L $dst/$id.sh ]]; then
+            h=$(sha256sum -- "$dst/$id.sh" 2>/dev/null) || h=''
+            [[ ${h%% *} == "$sum" ]] && continue
+        fi
+        sb_cache_verify_file "$src" "$id" "$sum" || exit 1
+        tmp=$(mktemp "$dst/.migrate.XXXXXXXX") || exit 1
+        cp -- "$src/$id.sh" "$tmp" || exit 1
+        chmod 600 -- "$tmp" 2>/dev/null || true
+        mv -f -- "$tmp" "$dst/$id.sh" || exit 1
+        tmp=''
+    done
+    tmp=$(mktemp "$dst/.meta.XXXXXXXX") || exit 1
+    printf '%s %s %s %s\n' "$s_active" "$s_hash" "$s_prev" "$s_prevsum" >"$tmp" || exit 1
+    chmod 600 -- "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$dst/current" || exit 1
+    tmp=''
+    done=1
+)
 trap sb_finish_install EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -633,20 +746,68 @@ main() {
     fi
 
     is_core_ver=$("$is_core_bin" version | head -n1 | cut -d ' ' -f3)
+    # 首次安装：生成配置期间只写文件，不重启服务、不提前输出节点信息。
+    sb_install_defer=1
     if [[ $sb_headless ]]; then
         create config.json
         [[ -s $is_config_json ]] || exit 1
-        echo '非交互安装：未创建代理节点。请在终端运行 sb add 添加配置。'
     else
         is_main_start=1
         add
         [[ -s $is_config_json && -s $is_json_file ]] || exit 1
     fi
-    # wait for background tasks (e.g., OpenRC service start)
-    wait
-    # 安装结束后进行配置检查
-    "$is_core_bin" check -c "$is_config_json" -C "$is_conf_dir" || exit 1
+    # 先检查配置合法性；失败时尚未启动服务，由 EXIT 处理回滚本次写入。
+    if ! "$is_core_bin" check -c "$is_config_json" -C "$is_conf_dir"; then
+        msg err "配置检查失败：生成的配置不合法，未启动服务。"
+        exit 1
+    fi
+    msg ok "配置检查通过：配置合法。"
+
+    # 配置合法后再启动服务。
+    manage restart
+    [[ $sb_install_pending_caddy ]] && manage restart caddy
+
+    # 独立确认服务已注册且运行正常（启动失败、端口被占用或启动后退出都会在此失败）。
+    if ! sb_service_registered "$is_core"; then
+        msg err "服务状态检查失败：$is_core 服务未注册或未设置开机启动。"
+        exit 1
+    fi
+    if ! sb_wait_service "$is_core" "$is_core_bin"; then
+        sb_service_diag "$is_core"
+        msg err "服务状态检查失败：$is_core 未正常运行。"
+        exit 1
+    fi
+    msg ok "服务状态检查通过：$is_core 运行正常。"
+    if [[ $sb_install_pending_caddy ]]; then
+        if ! sb_service_registered caddy; then
+            msg err "服务状态检查失败：Caddy 服务未注册或未设置开机启动。"
+            exit 1
+        fi
+        if ! sb_wait_service caddy "$is_caddy_bin"; then
+            sb_service_diag caddy
+            msg err "服务状态检查失败：Caddy 未正常运行。"
+            exit 1
+        fi
+        msg ok "服务状态检查通过：Caddy 运行正常。"
+    fi
+
+    # 安装已成功：将预检阶段通过校验的 SNI 检测脚本缓存迁移到正式目录。
+    if [[ -f $sb_install_tmp/sni-cache/current && ! -L $sb_install_tmp/sni-cache/current ]]; then
+        if sb_migrate_sni_cache "$sb_install_tmp/sni-cache" "$is_core_dir/cache/reality-sni"; then
+            msg ok "SNI 检测脚本缓存已迁移至 $is_core_dir/cache/reality-sni"
+        else
+            warn "SNI 检测脚本缓存迁移失败，不影响本次安装；后续执行 sb sni 时会重新获取。"
+        fi
+    fi
+
+    unset sb_install_defer
     sb_complete=1
+    msg ok "安装成功。"
+    if [[ $sb_headless ]]; then
+        echo '非交互安装：未创建代理节点。请在终端运行 sb add 添加配置。'
+    else
+        info
+    fi
     # remove tmp dir and exit.
     exit_and_del_tmpdir ok
 }
