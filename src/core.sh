@@ -108,7 +108,7 @@ if ! type -P shuf &>/dev/null; then
 fi
 
 is_random_ss_method=${ss_method_list[$(shuf -i 4-6 -n1)]} # random only use ss2022
-is_random_servername=${servername_list[$(shuf -i 0-${#servername_list[@]} -n1) - 1]}
+is_random_servername=${servername_list[$(shuf -i 1-${#servername_list[@]} -n1) - 1]}
 
 msg() {
     echo -e "$@"
@@ -519,11 +519,13 @@ ask_reality_sni() {
         sni_opt_rand=$((${#sni_rank[@]} + 1))
         sni_opt_manual=$((${#sni_rank[@]} + 2))
         sni_opt_cats=$((${#sni_rank[@]} + 3))
-        msg "  $sni_opt_rand) 随机选择 SNI (使用本次检测结果)"
+        msg "  $sni_opt_rand) 随机选择 SNI (使用原脚本内置的随机列表)"
         msg "  $sni_opt_manual) 手动输入 SNI"
         msg "  $sni_opt_cats) 手动填写分类并重新检测"
         if [[ ${#sni_rank[@]} -gt 0 ]]; then
             msg "  直接回车: 默认选择排名第 1 的 SNI"
+        else
+            msg "  直接回车: 没有推荐结果时, 从原脚本内置随机列表中选择 SNI"
         fi
         msg ""
 
@@ -531,32 +533,32 @@ ask_reality_sni() {
             if [[ ${#sni_rank[@]} -gt 0 ]]; then
                 echo -ne "请选择 SNI [\e[91m1-${sni_opt_cats}\e[0m] (回车默认第 1 项): "
             else
-                echo -ne "请选择 SNI [\e[91m1-${sni_opt_cats}\e[0m]: "
+                echo -ne "请选择 SNI [\e[91m1-${sni_opt_cats}\e[0m] (回车随机原脚本内置 SNI): "
             fi
             if ! read -r sni_choice; then
                 echo
                 err "未获取到 SNI 选择."
             fi
             if [[ ! $sni_choice ]]; then
-                if [[ ${#sni_rank[@]} -eq 0 ]]; then
-                    msg "$is_err 当前没有可选择的 SNI, 请手动输入 SNI 或重新填写分类."
-                    continue
+                if [[ ${#sni_rank[@]} -gt 0 ]]; then
+                    IFS='|' read -r is_servername _ _ <<<"${sni_rank[0]}"
+                    _green "已选择 SNI (默认第 1 项): $is_servername"
+                else
+                    # 没有推荐结果时, 回车默认从原脚本内置随机列表中选择
+                    sni_rand=$(shuf -i 1-${#servername_list[@]} -n 1)
+                    is_servername=${servername_list[$((sni_rand - 1))]}
+                    _green "没有推荐结果, 已从原脚本随机列表选择 SNI: $is_servername"
                 fi
-                IFS='|' read -r is_servername _ _ <<<"${sni_rank[0]}"
-                _green "已选择 SNI (默认第 1 项): $is_servername"
                 return
             elif [[ $sni_choice =~ ^[0-9]+$ ]] && ((sni_choice >= 1 && sni_choice <= ${#sni_rank[@]})); then
                 IFS='|' read -r is_servername _ _ <<<"${sni_rank[$sni_choice - 1]}"
                 _green "已选择 SNI: $is_servername"
                 return
             elif [[ $sni_choice == "$sni_opt_rand" ]]; then
-                if [[ ${#sni_rank[@]} -eq 0 ]]; then
-                    msg "$is_err 当前没有可随机选择的 SNI, 请手动输入 SNI 或重新填写分类."
-                    continue
-                fi
-                sni_rand=$(shuf -i 1-${#sni_rank[@]} -n 1)
-                IFS='|' read -r is_servername _ _ <<<"${sni_rank[$sni_rand - 1]}"
-                _green "已随机选择 SNI: $is_servername"
+                # 与原版 233boy 脚本一致: 从内置 servername_list 中随机选择, 不使用本次检测排名
+                sni_rand=$(shuf -i 1-${#servername_list[@]} -n 1)
+                is_servername=${servername_list[$((sni_rand - 1))]}
+                _green "已随机选择 SNI (原脚本随机列表): $is_servername"
                 return
             elif [[ $sni_choice == "$sni_opt_manual" ]]; then
                 ask_sni_domain
