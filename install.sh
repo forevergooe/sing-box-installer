@@ -203,7 +203,105 @@ sb_service_registered() {
         return 1
     fi
 }
-sb_service_active() {
+# 取服务管理器记录的“本次服务”主进程 PID：systemd 使用 MainPID，OpenRC 使用 pidfile。
+sb_service_pid() {
+    local name=$1 pid='' out=''
+    if [[ $is_systemd ]]; then
+        out=$(systemctl show -p MainPID "$name" 2>/dev/null) || return 1
+        pid=${out%%$'\n'*}
+        [[ $pid == MainPID=* ]] || return 1
+        pid=${pid#MainPID=}
+    elif [[ $is_openrc ]]; then
+        local pf=${sb_run_dir:-/run}/$name.pid
+        [[ -f $pf && ! -L $pf ]] || return 1
+        IFS= read -r pid < "$pf" || return 1
+    else
+        return 1
+    fi
+    pid=${pid//[[:space:]]/}
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    printf '%s\n' "$pid"
+}
+# OpenRC 使用 supervise-daemon 时 pidfile 是超级进程，实际服务是其直接子进程。
+# 输出 pidfile 进程的直接子进程 PID；没有子进程文件时按 /proc/<pid>/stat 的 PPID 回退扫描。
+sb_openrc_child_pids() {
+    local parent=$1 proc_root=${sb_proc_root:-/proc} p stat rest
+    local -a list=()
+    local cf="$proc_root/$parent/task/$parent/children"
+    if [[ -r $cf ]]; then
+        read -r -a list < "$cf" || true
+        for p in "${list[@]}"; do
+            [[ $p =~ ^[1-9][0-9]*$ ]] && echo "$p"
+        done
+        return 0
+    fi
+    for p in "$proc_root"/[0-9]*; do
+        [[ -r $p/stat ]] || continue
+        stat=$(< "$p/stat") || continue
+        rest=${stat##*) }
+        set -- $rest
+        [[ ${1:-} != Z && ${2:-} == "$parent" ]] && echo "${p##*/}"
+    done
+    return 0
+}
+# 校验进程命令行参数里包含指定参数（精确匹配，不做子串匹配）。
+sb_proc_args_contain() {
+    local proc_root=${sb_proc_root:-/proc} pid=$1 x needle found
+    shift
+    local args
+    args=$(tr '\0' '\n' < "$proc_root/$pid/cmdline" 2>/dev/null) || return 1
+    for needle in "$@"; do
+        found=0
+        while IFS= read -r x; do
+            if [[ $x == "$needle" ]]; then found=1; break; fi
+        done <<< "$args"
+        [[ $found == 1 ]] || return 1
+    done
+    return 0
+}
+# 校验 PID 对应进程确实是该服务的二进制，且参数指向本次服务使用的配置。
+sb_proc_matches_service() {
+    local name=$1 bin=$2 pid=$3 proc_root=${sb_proc_root:-/proc}
+    local want='' got=''
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    want=$(readlink -f -- "$bin" 2>/dev/null) || return 1
+    [[ -n $want ]] || return 1
+    got=$(readlink -f -- "$proc_root/$pid/exe" 2>/dev/null) || return 1
+    [[ $got == "$want" ]] || return 1
+    case $name in
+        "$is_core")
+            sb_proc_args_contain "$pid" run -c "$is_config_json" -C "$is_conf_dir" || return 1
+            ;;
+        caddy)
+            sb_proc_args_contain "$pid" run --config "$is_caddyfile" || return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    return 0
+}
+# 输出通过身份校验的实际服务进程 PID（写入标准输出）。
+sb_service_process_pid() {
+    local name=$1 bin=$2 pid='' c=''
+    pid=$(sb_service_pid "$name") || return 1
+    if [[ $is_openrc ]]; then
+        while IFS= read -r c; do
+            [[ -n $c ]] || continue
+            if sb_proc_matches_service "$name" "$bin" "$c"; then
+                printf '%s\n' "$c"
+                return 0
+            fi
+        done < <(sb_openrc_child_pids "$pid")
+    fi
+    if sb_proc_matches_service "$name" "$bin" "$pid"; then
+        printf '%s\n' "$pid"
+        return 0
+    fi
+    return 1
+}
+# 服务处于运行状态，且服务管理器跟踪的实际服务进程通过身份校验。
+sb_service_active_pid() {
     local name=$1 bin=$2
     if [[ $is_systemd ]]; then
         systemctl is-active --quiet "$name" 2>/dev/null || return 1
@@ -212,10 +310,10 @@ sb_service_active() {
     else
         return 1
     fi
-    if command -v pgrep >/dev/null 2>&1; then
-        pgrep -f "$bin" >/dev/null 2>&1 || return 1
-    fi
-    return 0
+    sb_service_process_pid "$name" "$bin"
+}
+sb_service_active() {
+    sb_service_active_pid "$1" "$2" >/dev/null
 }
 sb_service_diag() {
     local name=$1
@@ -228,20 +326,28 @@ sb_service_diag() {
     fi
 }
 sb_wait_service() {
-    local name=$1 bin=$2 i
+    local name=$1 bin=$2 i pid1='' pid2=''
     local attempts=${sb_service_check_attempts:-20}
     local interval=${sb_service_check_interval:-0.5}
     local settle=${sb_service_check_settle:-1}
     for ((i = 1; i <= attempts; i++)); do
         if sb_service_active "$name" "$bin"; then
-            sleep "$settle" 2>/dev/null || true
-            sb_service_active "$name" "$bin" && return 0
+            pid1=$(sb_service_active_pid "$name" "$bin" 2>/dev/null) || pid1=''
+            if [[ -n $pid1 ]]; then
+                sleep "$settle" 2>/dev/null || true
+                pid2=$(sb_service_active_pid "$name" "$bin" 2>/dev/null) || pid2=''
+                if [[ -n $pid2 && $pid1 == "$pid2" ]]; then
+                    return 0
+                fi
+            fi
         fi
         sleep "$interval" 2>/dev/null || true
     done
     return 1
 }
 # 将预检阶段已校验的 SNI 检测脚本缓存安全迁移到正式目录。
+# 返回 0=迁移成功；10=正式目录已有有效缓存而保留；其他=失败。
+# 与 sb_cache_cmd/sb_fetch_checker 共用 sb_lock()（即 $cache/.lock）。
 sb_cache_verify_file() {
     local dir=$1 id=$2 sum=$3 f h
     [[ $id =~ ^[0-9a-f]{40}$ && $sum =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -251,18 +357,17 @@ sb_cache_verify_file() {
     [[ ${h%% *} == "$sum" ]] && sb_compatible "$f"
 }
 sb_migrate_sni_cache() (
-    local src=$1 dst=$2 tmp='' done=0 dst_created=0
+    local src=$1 dst=$2 tmp='' cache=$2
     local s_active='' s_hash='' s_prev='' s_prevsum='' d_active='' d_hash='' d_prev='' d_prevsum=''
     local id='' sum='' h=''
     sb_migrate_cleanup() {
         local rc=$?
         trap - EXIT
         [[ -n $tmp ]] && rm -f -- "$tmp"
-        if (( dst_created && ! done )); then rm -rf -- "$dst"; fi
         exit "$rc"
     }
     trap sb_migrate_cleanup EXIT
-    [[ -d $src && ! -L $src && -f $src/current && ! -L $src/current ]] || exit 0
+    [[ -d $src && ! -L $src && -f $src/current && ! -L $src/current ]] || exit 1
     read -r s_active s_hash s_prev s_prevsum < "$src/current" || exit 1
     sb_cache_verify_file "$src" "$s_active" "$s_hash" || exit 1
     if [[ -n $s_prev || -n $s_prevsum ]]; then
@@ -270,19 +375,16 @@ sb_migrate_sni_cache() (
     fi
     [[ ! -L $dst ]] || exit 1
     if [[ -e $dst && ! -d $dst ]]; then exit 1; fi
+    [[ ! -L ${dst%/*} ]] || exit 1
+    # 与读取/更新/清理共用同一把锁。sb_lock 会创建正式缓存目录及 .lock；
+    # 锁目录保持存在（不能删除仍在使用的锁文件，否则等待者可能锁住已删除的 inode）。
+    sb_lock || exit 1
     # 正式缓存已有校验有效的当前版本时保留，不覆盖也不降级。
     if [[ -d $dst && -f $dst/current && ! -L $dst/current ]]; then
         read -r d_active d_hash d_prev d_prevsum < "$dst/current" || true
         if sb_cache_verify_file "$dst" "$d_active" "$d_hash"; then
-            done=1
-            exit 0
+            exit 10
         fi
-    fi
-    [[ ! -L ${dst%/*} ]] || exit 1
-    if [[ ! -d $dst ]]; then
-        mkdir -p -- "$dst" || exit 1
-        chmod 700 -- "$dst" 2>/dev/null || true
-        dst_created=1
     fi
     for id in "$s_active" "$s_prev"; do
         [[ -n $id ]] || continue
@@ -303,7 +405,8 @@ sb_migrate_sni_cache() (
     chmod 600 -- "$tmp" 2>/dev/null || true
     mv -f -- "$tmp" "$dst/current" || exit 1
     tmp=''
-    done=1
+    sb_prune_cache "$dst"
+    exit 0
 )
 trap sb_finish_install EXIT
 trap 'exit 130' INT
@@ -763,9 +866,17 @@ main() {
     fi
     msg ok "配置检查通过：配置合法。"
 
-    # 配置合法后再启动服务。
-    manage restart
-    [[ $sb_install_pending_caddy ]] && manage restart caddy
+    # 配置合法后再启动服务；服务管理命令本身返回非零即视为失败，不能沿用旧的运行进程。
+    if ! manage restart; then
+        sb_service_diag "$is_core"
+        msg err "服务启动命令执行失败：无法重启 $is_core 服务。"
+        exit 1
+    fi
+    if [[ $sb_install_pending_caddy ]] && ! manage restart caddy; then
+        sb_service_diag caddy
+        msg err "服务启动命令执行失败：无法重启 Caddy 服务。"
+        exit 1
+    fi
 
     # 独立确认服务已注册且运行正常（启动失败、端口被占用或启动后退出都会在此失败）。
     if ! sb_service_registered "$is_core"; then
@@ -793,11 +904,12 @@ main() {
 
     # 安装已成功：将预检阶段通过校验的 SNI 检测脚本缓存迁移到正式目录。
     if [[ -f $sb_install_tmp/sni-cache/current && ! -L $sb_install_tmp/sni-cache/current ]]; then
-        if sb_migrate_sni_cache "$sb_install_tmp/sni-cache" "$is_core_dir/cache/reality-sni"; then
-            msg ok "SNI 检测脚本缓存已迁移至 $is_core_dir/cache/reality-sni"
-        else
-            warn "SNI 检测脚本缓存迁移失败，不影响本次安装；后续执行 sb sni 时会重新获取。"
-        fi
+        sb_migrate_sni_cache "$sb_install_tmp/sni-cache" "$is_core_dir/cache/reality-sni"
+        case $? in
+            0) msg ok "SNI 缓存迁移成功。" ;;
+            10) msg ok "已有有效 SNI 缓存，继续保留。" ;;
+            *) warn "SNI 缓存迁移失败，不影响本次安装。" ;;
+        esac
     fi
 
     unset sb_install_defer

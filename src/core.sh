@@ -726,7 +726,9 @@ uninstall() {
 
 # manage run status
 manage() {
-    [[ $is_dont_auto_exit ]] && return
+    [[ $is_dont_auto_exit ]] && return 0
+    local rc=0
+    is_test_run=
     case $1 in
     1 | start)
         is_do=start
@@ -761,20 +763,26 @@ manage() {
     esac
     if [[ $is_systemd ]]; then
         systemctl $is_do $is_do_name 2>/dev/null
+        rc=$?
     elif [[ $is_openrc ]]; then
         case $is_do in
         enable)
             rc-update add $is_do_name default 2>/dev/null
+            rc=$?
             ;;
         disable)
             rc-update del $is_do_name default 2>/dev/null
+            rc=$?
             ;;
         *)
             rc-service $is_do_name $is_do 2>/dev/null
+            rc=$?
             ;;
         esac
+    else
+        rc=1
     fi
-    [[ $is_test_run && ! $is_new_install ]] && {
+    if [[ $is_test_run && ! $is_new_install ]]; then
         sleep 2
         if [[ ! $(pgrep -f $is_run_bin) ]]; then
             is_run_fail=${is_do_name_msg,,}
@@ -786,7 +794,8 @@ manage() {
                 _yellow "测试结束, 请按 Enter 退出."
             }
         fi
-    }
+    fi
+    return "$rc"
 }
 
 # add a config
