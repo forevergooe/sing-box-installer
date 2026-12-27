@@ -1,4 +1,5 @@
 #!/bin/bash
+printf '%s\n' '[sing-box] 安装脚本已启动，正在检查系统环境…' >&2
 
 author=233boy
 # github=https://github.com/233boy/sing-box
@@ -492,7 +493,19 @@ install_pkg() {
 download() {
     case $1 in
     core)
-        [[ ! $is_core_ver ]] && is_core_ver=$(_wget -qO- "https://api.github.com/repos/${is_core_repo}/releases/latest?v=$RANDOM" | grep tag_name | grep -E -o 'v([0-9.]+)')
+        if [[ ! $is_core_ver ]]; then
+            msg warn '正在查询 GitHub 上的 sing-box 最新版本…'
+            local release
+            if ! release=$(_wget -T 15 -t 2 -O - "https://api.github.com/repos/${is_core_repo}/releases/latest"); then
+                msg err '访问 GitHub API 失败，请检查网络、DNS 或 API 限流。' >&2
+                return 1
+            fi
+            is_core_ver=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9.]*\)".*/\1/p' <<< "$release" | head -n1)
+            [[ $is_core_ver =~ ^v[0-9]+(\.[0-9]+)+$ ]] || {
+                msg err 'GitHub API 未返回有效的 sing-box 版本号。' >&2
+                return 1
+            }
+        fi
         [[ $is_core_ver ]] && link="https://github.com/${is_core_repo}/releases/download/${is_core_ver}/${is_core}-${is_core_ver:1}-linux-${is_arch}.tar.gz"
         name=$is_core_name
         tmpfile=$tmpcore
@@ -514,8 +527,12 @@ download() {
 
     [[ $link ]] && {
         msg warn "下载 ${name} > ${link}"
-        if _wget -t 3 -q -c $link -O $tmpfile; then
-            mv -f $tmpfile $is_ok
+        if _wget -T 30 -t 3 -O "$tmpfile" "$link" && [[ -s $tmpfile ]]; then
+            mv -f "$tmpfile" "$is_ok" || return 1
+            msg ok "${name} 下载完成。"
+        else
+            msg err "${name} 下载失败或返回空文件：${link}" >&2
+            return 1
         fi
     }
 }
@@ -523,8 +540,18 @@ download() {
 # get server ip
 get_ip() {
     [[ $sb_headless ]] && return 0
-    export "$(_wget -4 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
-    [[ -z $ip ]] && export "$(_wget -6 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
+    local family trace row
+    for family in 4 6; do
+        msg warn "正在获取公网 IPv${family} 地址…"
+        trace=$(_wget "-$family" -T 10 -t 1 -O - https://one.one.one.one/cdn-cgi/trace) || continue
+        while IFS= read -r row; do
+            [[ $row =~ ^ip=([0-9a-fA-F:.]+)$ ]] || continue
+            ip=${BASH_REMATCH[1]}
+            export ip
+            return 0
+        done <<< "$trace"
+    done
+    return 1
 }
 
 # check background tasks status
@@ -647,7 +674,6 @@ main() {
     [[ $# -gt 0 ]] && pass_args "$@"
 
     # show welcome msg
-    [[ $sb_headless ]] || clear
     echo
     echo "........... $is_core_name script by $author .........."
     echo
@@ -656,7 +682,7 @@ main() {
     # start installing...
     msg warn "开始安装..."
     [[ $is_core_ver ]] && msg warn "${is_core_name} 版本: ${yellow}$is_core_ver${none}"
-    [[ $proxy ]] && msg warn "使用代理: ${yellow}$proxy${none}"
+    [[ $proxy ]] && msg warn "已启用下载代理"
     # if is_core_file, copy file
     [[ $is_core_file ]] && {
         cp -f $is_core_file $is_core_ok
@@ -669,6 +695,7 @@ main() {
     }
 
     if [[ $is_systemd ]]; then
+        msg warn "正在检查系统时间同步…"
         timedatectl set-ntp true &>/dev/null
         [[ $? != 0 ]] && {
             is_ntp_on=1
@@ -676,6 +703,7 @@ main() {
     fi
 
     # install dependent pkg
+    msg warn "正在检查系统依赖，安装缺失的软件包可能需要几分钟…"
     if [[ $cmd =~ apk ]]; then
         # Alpine: force install full versions to replace BusyBox applets
         apk update &>/dev/null
@@ -699,7 +727,7 @@ main() {
         get_ip
     }
 
-    # waiting for background tasks is done
+    msg warn "等待依赖安装和下载任务完成…"
     wait
 
     # check background tasks status
@@ -734,6 +762,7 @@ main() {
         export PATH="$sb_tmp_bin:$PATH"
     fi
 
+    msg ok "下载检查通过，正在准备配置预检…"
     # 先在临时目录加载脚本并完成交互预检（协议/端口/SNI），此时尚未写入系统文件。
     sb_stage=$tmpdir/shstage
     mkdir -p "$sb_stage/src" || exit 1

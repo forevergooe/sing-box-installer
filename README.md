@@ -48,25 +48,27 @@
 
 ## 安装
 
-在服务器上以 root 执行（已通过 `--no-check-certificate` 跳过 HTTPS 服务器证书验证）：
+在服务器的 Bash 终端中以 root 执行。先下载到临时文件，只有下载成功、文件非空且语法检查通过才会运行；菜单仍然从终端读取输入。需要 Bash 以及 curl 或 wget。
 
 ```bash
-bash <(wget --no-check-certificate -qO- -o- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh)
+(
+  f=$(mktemp) || exit 1
+  trap 'rm -f -- "$f"' EXIT
+  echo '正在下载 sing-box 安装入口…'
+  url=https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh
+  if command -v curl >/dev/null; then
+    curl -fSL --connect-timeout 10 --max-time 60 --retry 1 -o "$f" "$url" || exit 1
+  else
+    wget -T 15 -t 2 -O "$f" "$url" || exit 1
+  fi
+  [ -s "$f" ] || { echo '安装入口为空，已停止。' >&2; exit 1; }
+  bash -n "$f" && bash "$f"
+)
 ```
 
-无人值守安装（只安装程序、服务与基础配置，不创建代理节点，后续执行 `sb add`）：
+无人值守安装：把最后的 `bash "$f"` 换为 `bash "$f" --non-interactive`。只安装程序、服务与基础配置，之后可运行 `sb add`。如需为安装器内部下载指定代理，改为 `bash "$f" -p http://127.0.0.1:2333`。
 
-```bash
-bash <(wget --no-check-certificate -qO- -o- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh) --non-interactive
-```
-
-支持系统与依赖与[原版脚本](https://github.com/233boy/sing-box)一致（64 位 Ubuntu / Debian / CentOS / SUSE / Alpine，systemd 或 OpenRC）。交互式安装请直接执行文件并在终端操作，不要用管道传递菜单答案。
-
-使用代理下载核心或脚本时可加 `-p`：
-
-```bash
-bash <(wget --no-check-certificate -qO- -o- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh) -p http://127.0.0.1:2333
-```
+若没看到“安装脚本已启动”，先检查入口下载报错。旧的静默进程替换写法可能在下载失败时让 Bash 执行空输入并返回成功。请勿使用 `curl | bash` 传递交互菜单答案。脚本内部部分下载仍跳过证书验证，语法检查不保证代码可信，请先审查源码。
 
 ## 安装流程
 
