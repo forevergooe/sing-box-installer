@@ -36,7 +36,7 @@ show_help() {
             "   key [name] [Private key | R] [Public key]       更改密钥"
             # "   type [name] [type | R]                          更改伪装类型"
             "   method [name] [method | R]                      更改加密方式"
-            "   sni [name] [ ip | domain]                       更改 serverName"
+            "   change [name] sni [domain]                      更改 serverName（省略域名则交互选择）"
             # "   seed [name] [seed | R]                          更改 mKCP seed"
             "   new [name] [...]                                更改协议"
             "   web [name] [domain]                             更改伪装网站\n"
@@ -50,8 +50,7 @@ show_help() {
             "   import                                          导入 xray/v2ray 脚本配置\n"
             "管理:"
             "   un, uninstall                                   卸载"
-            "   u, update [core | sh | caddy] [ver]             更新"
-            "   U, update.sh                                    更新脚本"
+            "   u, update [core | caddy] [ver]                  更新内核或 Caddy"
             "   s, status                                       运行状态"
             "   start, stop, restart [caddy]                    启动, 停止, 重启"
             "   t, test                                         测试运行"
@@ -79,12 +78,9 @@ show_help() {
 }
 
 about() {
-    ####### 要点13脸吗只会改我链接的小人 #######
-    unset c n m s b
     msg
     msg "Github: $(msg_ul https://github.com/${is_sh_repo})"
     msg "$is_core_name site: $(msg_ul https://sing-box.sagernet.org/)"
     msg "$is_core_name core: $(msg_ul https://github.com/${is_core_repo})"
     msg
-    ####### 要点13脸吗只会改我链接的小人 #######
 }

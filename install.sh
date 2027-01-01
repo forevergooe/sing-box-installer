@@ -669,7 +669,11 @@ main() {
     }
 
     sb_headless=
-    [[ -t 0 ]] || sb_headless=1
+    sb_auto_headless=
+    if [[ ! -t 0 ]]; then
+        sb_headless=1
+        sb_auto_headless=1
+    fi
     # check parameters
     [[ $# -gt 0 ]] && pass_args "$@"
 
@@ -681,6 +685,7 @@ main() {
     sb_started=1
     # start installing...
     msg warn "开始安装..."
+    [[ $sb_auto_headless ]] && msg warn "检测到标准输入非交互终端（如通过管道运行），已自动切换为 --non-interactive 模式。"
     [[ $is_core_ver ]] && msg warn "${is_core_name} 版本: ${yellow}$is_core_ver${none}"
     [[ $proxy ]] && msg warn "已启用下载代理"
     # if is_core_file, copy file
@@ -861,21 +866,8 @@ main() {
     # create condf dir
     sb_prepare_dir "$is_conf_dir" || exit 1
 
-    # 以下内容可能在生成配置或安装 Caddy 时由本次安装新建，失败或中断时一并回滚。
+    # 首次安装生成的主配置文件，失败或中断时一并回滚；Caddy 路径仅在实际安装 Caddy 时追踪。
     sb_track_path "$is_config_json"
-    if [[ ! -e $is_caddy_bin && ! -d $is_caddy_dir ]]; then
-        sb_caddy_created=1
-        sb_track_path "$is_caddy_bin"
-        sb_track_path "$is_caddy_dir"
-        if [[ $is_systemd ]]; then
-            sb_caddy_service_file=/lib/systemd/system/caddy.service
-            sb_track_path "$sb_caddy_service_file"
-            sb_track_path /etc/systemd/system/multi-user.target.wants/caddy.service
-        elif [[ $is_openrc ]]; then
-            sb_caddy_service_file=/etc/init.d/caddy
-            sb_track_path "$sb_caddy_service_file"
-        fi
-    fi
 
     is_core_ver=$("$is_core_bin" version | head -n1 | cut -d ' ' -f3)
     # 首次安装：生成配置期间只写文件，不重启服务、不提前输出节点信息。
