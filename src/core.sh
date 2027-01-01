@@ -197,8 +197,9 @@ is_port_used() {
         return
     fi
     is_cant_test_port=1
-    msg "$is_warn 无法检测端口是否可用."
-    msg "请执行: $(_yellow "${cmd} update -y; ${cmd} install net-tools -y") 来修复此问题."
+    msg "$is_warn 无法检测端口是否可用." >&2
+    msg "请执行: $(_yellow "${cmd} update -y; ${cmd} install net-tools -y") 来修复此问题." >&2
+    return 1
 }
 
 # ask input a string or pick a option for list.
@@ -601,14 +602,14 @@ change() {
             fi
             is_tmp_json=$is_conf_dir/$is_config_file-$uuid
             cp -f $is_conf_dir/$is_config_file $is_tmp_json
-            sed -i s#$is_private_key #$is_new_private_key# $is_tmp_json
-            $is_core_bin check -c $is_tmp_json &>/dev/null
+            sed -i "s#$is_private_key#$is_new_private_key#" "$is_tmp_json"
+            $is_core_bin check -c "$is_tmp_json" &>/dev/null
             if [[ $? != 0 ]]; then
                 is_key_err=1
                 is_key_err_msg="Private key 无法通过测试."
             fi
-            sed -i s#$is_new_private_key #$is_new_public_key# $is_tmp_json
-            $is_core_bin check -c $is_tmp_json &>/dev/null
+            sed -i "s#$is_new_private_key#$is_new_public_key#" "$is_tmp_json"
+            $is_core_bin check -c "$is_tmp_json" &>/dev/null
             if [[ $? != 0 ]]; then
                 is_key_err=1
                 is_key_err_msg+="Public key 无法通过测试."
@@ -625,7 +626,12 @@ change() {
         # new serverName
         is_new_servername=$3
         [[ ! $is_reality ]] && err "($is_config_file) 不支持更改 serverName."
-        sb_sni_select || exit 1
+        if [[ $is_new_servername ]]; then
+            sb_valid_host "$is_new_servername" || err "($is_new_servername) 不是一个有效的域名."
+            is_servername=${is_new_servername,,}
+        else
+            sb_sni_select || exit 1
+        fi
         add $net
         ;;
     11)
@@ -1007,15 +1013,16 @@ add() {
         [[ $is_use_pass ]] && ss_password=$is_use_pass && password=$is_use_pass
         [[ $is_use_host ]] && host=$is_use_host
         [[ $is_use_door_addr ]] && door_addr=$is_use_door_addr
-        [[ $is_use_servername ]] && is_servername=$is_use_servername
+        if [[ $is_use_servername ]]; then
+            sb_valid_host "$is_use_servername" || err "($is_use_servername) 不是一个有效的域名. $is_err_tips"
+            is_servername=${is_use_servername,,}
+        fi
         [[ $is_use_socks_user ]] && is_socks_user=$is_use_socks_user
         [[ $is_use_socks_pass ]] && is_socks_pass=$is_use_socks_pass
     fi
 
     if [[ ! $sb_prepared && ( ! $is_change || $is_set_new_protocol ) ]]; then
         sb_setup || exit 1
-    elif [[ $is_change && $is_use_servername ]]; then
-        sb_sni_select || exit 1
     fi
     # anytls with domain (ACME TLS)
     if [[ $is_anytls_domain && ! $is_change && ! $is_gen ]]; then
@@ -1250,8 +1257,9 @@ get() {
             is_users="users:[{password:\"$password\"}]"
             if [[ $is_anytls_domain ]]; then
                 # sing-box >= 1.14.0 uses certificate_provider; older uses acme
+                is_core_major=$(echo "$is_core_ver" | cut -d. -f1)
                 is_core_minor=$(echo "$is_core_ver" | cut -d. -f2)
-                if [[ ${is_core_minor:-0} -ge 14 ]]; then
+                if [[ ${is_core_major:-0} -gt 1 || ( ${is_core_major:-0} -eq 1 && ${is_core_minor:-0} -ge 14 ) ]]; then
                     is_anytls_tls="tls:{enabled:true,certificate_provider:{type:\"acme\",domain:[\"$is_anytls_domain\"]}}"
                 else
                     is_anytls_tls="tls:{enabled:true,acme:{domain:[\"$is_anytls_domain\"]}}"
@@ -1344,6 +1352,19 @@ get() {
         ;;
     install-caddy)
         _green "\n安装 Caddy 实现自动配置 TLS.\n"
+        if [[ $sb_install_defer && ! -e $is_caddy_bin && ! -d $is_caddy_dir ]]; then
+            sb_caddy_created=1
+            sb_track_path "$is_caddy_bin"
+            sb_track_path "$is_caddy_dir"
+            if [[ $is_systemd ]]; then
+                sb_caddy_service_file=/lib/systemd/system/caddy.service
+                sb_track_path "$sb_caddy_service_file"
+                sb_track_path /etc/systemd/system/multi-user.target.wants/caddy.service
+            elif [[ $is_openrc ]]; then
+                sb_caddy_service_file=/etc/init.d/caddy
+                sb_track_path "$sb_caddy_service_file"
+            fi
+        fi
         load download.sh
         download caddy
         load systemd.sh
@@ -1581,11 +1602,8 @@ update() {
         is_update_repo=$is_core_repo
         ;;
     2 | sh)
-        err "请从定制版仓库更新，防止被原版覆盖。"; return 1
-        is_update_name=sh
-        is_show_name="$is_core_name 脚本"
-        is_run_ver=$is_sh_ver
-        is_update_repo=$is_sh_repo
+        err "请从定制版仓库更新，防止被原版覆盖。"
+        return 1
         ;;
     3 | caddy)
         [[ ! $is_caddy ]] && err "不支持更新 Caddy."
@@ -1802,9 +1820,8 @@ main() {
         is_update_ver=$3
         [[ ! $is_update_name ]] && is_update_name=core
         [[ $1 == 'U' || $1 == 'update.sh' ]] && {
-            err "请从定制版仓库更新，防止被原版覆盖。"; return 1
-        is_update_name=sh
-            is_update_ver=
+            err "请从定制版仓库更新，防止被原版覆盖。"
+            return 1
         }
         update $is_update_name $is_update_ver
         ;;

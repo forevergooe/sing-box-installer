@@ -14,7 +14,7 @@ bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer
 
 ### 无人值守安装
 
-只安装程序、服务和基础配置，不创建节点。之后运行 `sb add` 添加节点。
+只安装程序、服务和基础配置，不创建节点。之后运行 `sb add` 添加节点。若通过管道（如 `wget -O- ... | bash`）在非交互终端运行，也会自动切换为此模式。
 
 ```bash
 bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer/main/install.sh) --non-interactive
@@ -37,13 +37,13 @@ bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer
 | 命令 | 用途 |
 | --- | --- |
 | `sb` / `sb help` | 主菜单 / 命令帮助 |
-| `sb add` / `sb info` | 添加 / 查看配置 |
-| `sb change 配置名 sni` | 重新选择 REALITY 的 SNI |
+| `sb add` / `sb info` | 添加 / 查看配置（命令行显式传入 SNI 时直接生效，省略则交互选择） |
+| `sb change 配置名 sni [域名]` | 重新选择或直接指定 REALITY 的 SNI |
 | `sb qr` / `sb url` | 本地生成二维码 / 查看分享链接 |
 | `sb status` / `sb restart` | 查看状态 / 重启服务 |
 | `sb sni` | 独立检测，不修改节点 |
 | `sb sni status` / `sb sni clear` | 检查 / 清理检测脚本缓存 |
-| `sb update core` | 仅更新内核，不更新管理脚本 |
+| `sb update core` / `sb update caddy` | 仅更新内核或 Caddy，不更新管理脚本 |
 | `sb uninstall` | 卸载前请先备份 |
 
 ## 许可

@@ -51,15 +51,20 @@ sb_target_port() {
     done
 }
 sb_busy() {
-    local f row addr hex state
+    local f row addr hex state has_proc=
     printf -v hex '%04X' "$1"
     for f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
         [[ -r $f ]] || continue
+        has_proc=1
         while read -r row addr row state row; do
             [[ ${addr##*:} == "$hex" && ( $state == 0A || $f == */udp* ) ]] && return 0
         done < "$f"
     done
-    [[ $(is_test port_used "$1") ]]
+    if [[ ! $has_proc ]]; then
+        [[ $(is_test port_used "$1") ]]
+        return $?
+    fi
+    return 1
 }
 # Run in a private working directory. Keep the last valid release for offline use.
 sb_prune_cache() {
@@ -91,7 +96,7 @@ sb_keys() {
 }
 sb_compatible() {
     bash -n "$1" && grep -Fq '本机最优 SNI 排名' "$1" &&
-    grep -Eq '2\).*run_selected.*CAT_KEYS' "$1" && grep -Fq '[全合规]' "$1" && sb_keys "$1" >/dev/null
+    grep -Eq 'SEL_CATS|run_selected' "$1" && grep -Fq '[全合规]' "$1" && sb_keys "$1" >/dev/null
 }
 sb_verified() {
     local f="$cache/$1.sh" h
@@ -198,7 +203,7 @@ sb_check() (
     if [[ $1 ]]; then
         bash ./Reality-SNI-Check.sh -c "$1" </dev/null | tee result.log >&2 || exit 1
     else
-        printf '2\n\n0\n' | bash ./Reality-SNI-Check.sh | tee result.log >&2 || exit 1
+        bash ./Reality-SNI-Check.sh -c "$keys" </dev/null | tee result.log >&2 || exit 1
     fi
     grep -Fq '本机最优 SNI 排名' result.log || exit 1
     cat result.log
@@ -393,7 +398,7 @@ sb_setup() {
         fi
         port=$REPLY
     fi
-    if [[ ${is_new_protocol,,} == *reality* ]]; then sb_sni_select || return 1; fi
+    if [[ ${is_new_protocol,,} == *reality* && ! $is_use_servername ]]; then sb_sni_select || return 1; fi
     return 0
 }
 
