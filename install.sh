@@ -268,7 +268,18 @@ sb_proc_matches_service() {
     want=$(readlink -f -- "$bin" 2>/dev/null) || return 1
     [[ -n $want ]] || return 1
     got=$(readlink -f -- "$proc_root/$pid/exe" 2>/dev/null) || return 1
-    [[ $got == "$want" ]] || return 1
+    if [[ $got != "$want" ]]; then
+        # Alpine + gcompat 通过动态链接器加载 glibc 二进制，此时 /proc/<pid>/exe 为 ld-musl/ld-linux，
+        # 需确认命令行中明确包含目标二进制路径。
+        case $got in
+            */ld-musl-*.so* | */ld-linux-*.so*)
+                sb_proc_args_contain "$pid" "$bin" || sb_proc_args_contain "$pid" "$want" || return 1
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    fi
     case $name in
         "$is_core")
             sb_proc_args_contain "$pid" run -c "$is_config_json" -C "$is_conf_dir" || return 1
