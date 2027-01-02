@@ -25,7 +25,7 @@ bash <(wget -O- https://raw.githubusercontent.com/forevergooe/sing-box-installer
 ## 选择配置
 
 1. **协议与端口**：输入协议序号。监听端口可填 `1–65535`，回车或 `R` 随机选取 `1024–65535` 的空闲端口。协议、端口和 SNI 菜单均可按 `Q` 退出。
-2. **REALITY 的 SNI**：回车或选 `1` 运行 [Reality-SNI-Check](https://github.com/chnnic/Reality-SNI-Check)；选 `2` 跳过测速，从 6 个内置域名中手选。内置菜单按 `0` 返回。
+2. **REALITY 的 SNI**：回车或选 `1` 运行 [Reality-SNI-Check](https://github.com/chnnic/Reality-SNI-Check)；选 `2` 从 6 个内置域名中手选（按 `0` 返回）；选 `3` 自定义输入域名（仅检查格式，回车返回）。
 3. **检测结果**：有全合规项时回车选第一项；次优项需确认。`R` 选内置域名，`M` 手填（仅检查格式），`C` 自选分类，`T` 全部重测。无结果时回车进入内置列表。缓存仅保存检测脚本，不复用测速排名。
 
 安装器先校验配置，再启动并检查服务。失败时会尝试清理本次新建的文件、服务和别名，**不会卸载依赖包，也不能恢复被覆盖的旧文件**。
