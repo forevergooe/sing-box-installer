@@ -238,10 +238,25 @@ sb_pick_big_sni() {
         esac
     done
 }
+sb_manual_sni() {
+    local h
+    while :; do
+        printf '请输入自定义域名（仅检查格式，回车返回上一级，Q 退出脚本）：' >&2
+        IFS= read -r h || return 1
+        [[ ${h,,} == q ]] && sb_quit
+        [[ $h ]] || return 3
+        if sb_valid_host "$h"; then
+            is_servername=${h,,}
+            echo "已选择：$is_servername" >&2
+            return 0
+        fi
+        echo '域名格式错误，请重新输入。' >&2
+    done
+}
 sb_sni_select() {
     local n rc
     while :; do
-        printf '%s\n' '【请选择 SNI 方式】' '  1) Reality-SNI-Check' '  2) 大厂指定SNI' '  Q) 退出脚本' >&2
+        printf '%s\n' '【请选择 SNI 方式】' '  1) Reality-SNI-Check' '  2) 大厂指定SNI' '  3) 自定义输入SNI' '  Q) 退出脚本' >&2
         printf '请选择（回车默认 1）：' >&2
         IFS= read -r n || return 1
         case ${n,,} in
@@ -249,7 +264,9 @@ sb_sni_select() {
             ''|1) sb_sni; return $? ;;
             2) sb_pick_big_sni && return 0
                rc=$?; (( rc == 3 )) || return 1 ;;
-            *) echo '请输入 1、2 或 Q。' >&2 ;;
+            3) sb_manual_sni && return 0
+               rc=$?; (( rc == 3 )) || return 1 ;;
+            *) echo '请输入 1、2、3 或 Q。' >&2 ;;
         esac
     done
 }
@@ -317,19 +334,10 @@ sb_choose() {
                local rc=$?
                if (( rc == 3 )); then return 3; fi
                return 1 ;;
-            m) while :; do
-                   printf '请输入域名（仅检查格式，回车返回，Q 退出脚本）：' >&2
-                   IFS= read -r h || return 1
-                   [[ ${h,,} == q ]] && sb_quit
-                   [[ $h ]] || break
-                   if sb_valid_host "$h"; then
-                       is_servername=${h,,}
-                       echo "已选择：$is_servername" >&2
-                       return 0
-                   fi
-                   echo '域名格式错误，请重新输入。' >&2
-               done
-               continue ;;
+            m) sb_manual_sni && return 0
+               local rc=$?
+               (( rc == 3 )) && continue
+               return 1 ;;
             [1-6]) (( n <= i )) || continue; choice=$n ;;
             *) echo '请输入有效序号、R 或菜单字母。' >&2; continue ;;
         esac
